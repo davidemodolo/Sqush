@@ -1,20 +1,22 @@
 # Sqush
 
-Runs Qwen3.8-27B (UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the full
-262k context, exposed as an OpenAI-compatible API for opencode. It uses a patched llama.cpp with
-**dynamic KV cache quantization**.
+Runs Qwen4-35B-A3B (MoE, UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the
+full 262k context, with image input, exposed as an OpenAI-compatible API for opencode. It uses a
+patched llama.cpp with **dynamic KV cache quantization**. GPUs with ~8 GB get Qwen3.8-27B in
+1-bit (UD-IQ1_S) instead, see [1-bit mode](#1-bit-mode-qwen38-27b).
 
 ## Requirements
 
 - Linux x86_64 with an NVIDIA GPU: 24 GB of VRAM, or ~8 GB for the 1-bit variant.
+- 32 GB of RAM for Qwen4: its engram table (~11.5 GB) is read from RAM/SSD instead of VRAM.
 - NVIDIA driver and CUDA toolkit (`nvcc`, e.g. `sudo apt install nvidia-cuda-toolkit`).
 - `git`, `curl`, `python3`, and `jq` to register the models in opencode.
-- ~20 GB of disk for the model plus ~2 GB for the build. The prompt cache uses up to 16 GB of
-  RAM (4 GB in 1-bit mode, see `CACHE_RAM`).
+- ~33 GB of disk for Qwen4 (~6 GB for 1-bit) plus ~2 GB for the build. The prompt cache uses up
+  to 16 GB of RAM (4 GB in 1-bit mode, see `CACHE_RAM`).
 
 cmake and ninja are downloaded into `tools/` when not installed. `install.sh` also installs the
 [llama.app](https://llama.app) CLI in `~/.local/bin`, used only to download the model. The Q8_0
-vision projector comes from `ggml-org/Qwen3.8-27B-GGUF` (`MMPROJ_URL`).
+vision projector comes from `ggml-org/Qwen4-35B-A3B-GGUF` (`MMPROJ_URL`).
 
 ## Setup
 
@@ -28,22 +30,27 @@ model directory, port, opencode config) and saves the server settings in `config
 variable in the environment to skip its question, e.g. `VARIANT=1bit ./install.sh` for ~8 GB VRAM
 laptops. Non-interactive runs take the suggestions. Re-run it anytime to update.
 
+Upgrading from the Qwen3.8-27B full variant: run `./install.sh` again. It switches to Qwen4 and
+removes the `qwen3.8-27b` and `qwen3.8-27b-vision` entries from the opencode config; the old model
+files in `models/` can be deleted by hand.
+
 ### Setup with a coding agent
 
 To let a coding agent (opencode, Claude Code, Codex, ...) do the setup, give it this prompt:
 
 ```text
 Set up Sqush (https://github.com/davidemodolo/Sqush) on this machine: a patched llama.cpp
-server that runs Qwen3.8-27B locally as an OpenAI-compatible API.
+server that runs Qwen4-35B-A3B (or Qwen3.8-27B 1-bit on small GPUs) locally as an
+OpenAI-compatible API.
 
 1. Clone the repo (skip if already inside it) and read README.md before doing anything else.
 2. Check the requirements: Linux x86_64, an NVIDIA GPU (nvidia-smi), the CUDA toolkit (nvcc),
-   git, curl, python3, jq, ~25 GB of free disk. List what is missing and ask me before
-   installing anything with sudo or the package manager.
-3. Pick the variant from the GPU memory: VARIANT=full with ~24 GB of VRAM, VARIANT=1bit with
+   git, curl, python3, jq, ~35 GB of free disk, 32 GB of RAM for qwen4. List what is missing
+   and ask me before installing anything with sudo or the package manager.
+3. Pick the variant from the GPU memory: VARIANT=qwen4 with ~24 GB of VRAM, VARIANT=1bit with
    ~8-20 GB. Below that, stop and tell me.
 4. Run ./install.sh non-interactively with the variant set in the environment, e.g.
-   VARIANT=full ./install.sh < /dev/null. It downloads ~20 GB and builds llama.cpp, so it can
+   VARIANT=qwen4 ./install.sh < /dev/null. It downloads ~33 GB and builds llama.cpp, so it can
    take a while; if it fails, read the error, fix the cause and run it again.
 5. Start ./serve.sh in the background, wait until GET http://127.0.0.1:<PORT>/v1/models answers
    (PORT is in config.env), then send one short chat completion and check the reply.
@@ -55,16 +62,17 @@ Do not set up remote access (remote/) unless I ask, and do not change the files 
 ## Run
 
 ```bash
-./serve.sh            # text only
-./serve.sh --vision   # + image input (~23.5 GB VRAM, close other GPU apps)
-./serve.sh --1bit     # laptop mode (the default after VARIANT=1bit ./install.sh)
+./serve.sh            # Qwen4-35B-A3B, text only
+./serve.sh --vision   # + image input (~23 GB VRAM, same 262k context; close other GPU apps)
+./serve.sh --1bit     # Qwen3.8-27B 1-bit, laptop mode (the default after VARIANT=1bit ./install.sh)
 ./serve.sh --kv-static  # plain q4_0 KV cache instead of dynamic quantization
 KV_TYPE=q8_0 CTX=131072 ./serve.sh --kv-static  # another static KV type
 ```
 
 API: `http://127.0.0.1:8080/v1` by default.
-In opencode the models are `sqush/qwen3.8-27b`, `sqush/qwen3.8-27b-vision` (needs `--vision`) and
-`sqush/qwen3.8-27b-1bit`; `opencode.json` is an example of the provider block `install.sh` writes.
+In opencode the models are `sqush/qwen4-35b-a3b` and `sqush/qwen4-35b-a3b-vision` (needs
+`--vision`), or `sqush/qwen3.8-27b-1bit` after a 1-bit install; `opencode.json` is an example of
+the provider block `install.sh` writes.
 All tuning knobs (context, ports, stages, cache sizes) are env vars listed at the top of `serve.sh`;
 the environment overrides `config.env`.
 
@@ -79,7 +87,7 @@ converted to a smaller type when it runs out of room:
 | q8_0  | ~139k tokens           |
 | q4_0  | 262k tokens            |
 
-- Each conversion pauses generation once (~3 s for f16 → q8_0 at full size); it runs on the
+- Each conversion pauses generation once (~1 s with Qwen4 at 262k); it runs on the
   CPU, multi-threaded.
 - When the cache empties out (new session, subagent) it goes back to f16. Tokens that were
   already converted keep the lower precision.
@@ -87,9 +95,48 @@ converted to a smaller type when it runs out of room:
   so switching back to a session (e.g. main agent after a subagent) restores it in a second
   instead of reprocessing it.
 
+## Qwen4-35B-A3B
+
+`./serve.sh` runs `unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS` (two files, ~32 GB). If the files were
+downloaded by hand anywhere under `models/`, it uses them as they are. The engram table
+(`per_layer_token_embd`, ~11.5 GB) stays off the GPU and is read lazily
+(`--lazy-mode on -ot per_layer_token_embd=CPU`), so the model fits in 24 GB at the full 262k
+context with the dynamic KV quantization. Peak VRAM is ~23.8 GB, the same as a static q4_0 cache.
+
+Measured on an RTX 3090:
+
+| Prompt | KV stage | Prompt tok/s | Gen tok/s | Recall of a code at the start |
+|--------|----------|--------------|-----------|-------------------------------|
+| 16k    | f16      | ~3300        | ~84       | yes |
+| 103k   | q8_0     | ~3000        | ~48       | yes |
+| 206k   | q4_0     | ~2700        | ~36       | yes |
+
+- No MTP by default: the draft head needs ~1.1 GB more VRAM, so it fits only at half context
+  (`CTX=131072 SPEC_TYPE=draft-mtp`). There it gives ~+17% on long answers.
+- The indexer cache of the sparse attention layers (QSA, it picks the blocks each token attends
+  to) stays at q4_0 for the whole session. Only the attention KV goes through the stages.
+- Vision: `./serve.sh --vision` adds the Q8_0 projector (0.6 GB), with images capped at 1024 tokens
+  (`IMAGE_MAX_TOKENS`). It keeps the full 262k context with no other trade-off: ~0.4 GB more VRAM
+  at rest, and ~22.8 GB at peak with a 202k-token prompt plus an image (q4_0 stage). An image
+  takes ~0.3 s to encode. `bench/vision_needle.py` passes short and at 202k tokens (through both
+  conversions, ~3060 prompt tok/s, ~44 gen tok/s).
+
+## 1-bit mode (Qwen3.8-27B)
+
+`./serve.sh --1bit` (the default after `VARIANT=1bit ./install.sh`) runs
+`unsloth/Qwen3.8-27B-GGUF:UD-IQ1_S` (one file, ~6 GB) for GPUs with ~8 GB of VRAM: 96k context
+(`ONEBIT_CTX`), no MTP, no vision, same dynamic KV quantization.
+
+Measured on an RTX 3090 (the server uses ~7.7 GB at rest, ~8.4 GB at peak):
+
+| Prompt | Prompt tok/s | Gen tok/s | Recall of a key at the start |
+|--------|--------------|-----------|------------------------------|
+| 3.6k   | ~1100        | ~58       | yes |
+| 86k (through both conversions) | ~840 | ~31 | yes |
+
 ## Patches
 
-`build.sh` fetches llama.cpp `50f068f` into `llama.cpp/`, applies every file in `patches/` and builds
+`build.sh` fetches llama.cpp `74e7f44` into `llama.cpp/`, applies every file in `patches/` and builds
 `llama.cpp/build/bin/llama-server` for the local GPU.
 
 | Patch | Change |

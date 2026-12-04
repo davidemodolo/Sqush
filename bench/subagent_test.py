@@ -21,7 +21,7 @@ def run(name, host, model, key, messages):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--model", default="qwen3.8-27b")
+    ap.add_argument("--model", default="qwen4-35b-a3b")
     ap.add_argument("--main-reps", type=int, default=250)
     ap.add_argument("--sub-reps", type=int, default=10)
     args = ap.parse_args()

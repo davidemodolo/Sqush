@@ -31,7 +31,7 @@ def make_image(code, rgb):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--model", default="qwen3.8-27b-vision")
+    ap.add_argument("--model", default="qwen4-35b-a3b-vision")
     ap.add_argument("--reps", type=int, default=0)
     args = ap.parse_args()
 

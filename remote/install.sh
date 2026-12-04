@@ -38,7 +38,7 @@ SUGGESTED_OPENCODE="${INVOKING_HOME}/.opencode/bin/opencode"
 
 ask RUN_USER "Service user" "qwen"
 SUGGESTED_SERVE_ARGS="--vision"
-[[ "$(config_get VARIANT full)" != "1bit" ]] || SUGGESTED_SERVE_ARGS="--1bit"
+[[ "$(config_get VARIANT qwen4)" != "1bit" ]] || SUGGESTED_SERVE_ARGS="--1bit"
 ask SERVE_ARGS "serve.sh arguments" "${SUGGESTED_SERVE_ARGS}"
 ask OPENCODE_BIN "opencode binary" "${SUGGESTED_OPENCODE}"
 ask OPENCODE_PORT "opencode server port" "4096"
