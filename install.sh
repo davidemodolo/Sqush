@@ -5,10 +5,11 @@ set -euo pipefail
 # Asks for each setting with a detected suggestion; set it in the environment to skip the question
 # (non-interactive runs take the suggestion). Saves the settings serve.sh needs in config.env.
 #
-#   VARIANT=full|1bit  MODEL_DIR=./models  PORT=8080
+#   VARIANT=qwen4|1bit  MODEL_DIR=./models  PORT=8080  SKIP_BUILD=1
 #   OPENCODE_CONFIG=~/.config/opencode/opencode.json (comma-separated list allowed, "none" to skip)
-#   HF_REPO=unsloth/Qwen3.8-27B-GGUF  QUANT=UD-IQ4_XS  ONEBIT_QUANT=UD-IQ1_S  MMPROJ_URL=<Q8_0 projector>  SKIP_BUILD=1
-#   PROVIDER=sqush  PROVIDER_NAME=Sqush  CTX=262144  OUT=65536  ONEBIT_CTX=98304  ONEBIT_OUT=16384
+#   HF_REPO=unsloth/Qwen4-35B-A3B-GGUF  QUANT=UD-IQ4_XS  CTX=262144  OUT=65536  MMPROJ_URL=<Q8_0 projector>
+#   ONEBIT_HF_REPO=unsloth/Qwen3.8-27B-GGUF  ONEBIT_QUANT=UD-IQ1_S  ONEBIT_CTX=98304  ONEBIT_OUT=16384
+#   PROVIDER=sqush  PROVIDER_NAME=Sqush
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 CONFIG_FILE="${SCRIPT_DIR}/config.env"
@@ -24,7 +25,7 @@ ask() {
 
 # Server settings given in the environment, saved so that serve.sh uses the same ones.
 PASSED_SETTINGS=()
-for key in HF_REPO QUANT ONEBIT_QUANT CTX ONEBIT_CTX; do
+for key in HF_REPO QUANT CTX ONEBIT_HF_REPO ONEBIT_QUANT ONEBIT_CTX; do
     [[ -z "${!key:-}" ]] || PASSED_SETTINGS+=("${key}")
 done
 
@@ -41,33 +42,36 @@ config_set() {
 }
 
 VRAM_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 || true)"
-SUGGESTED_VARIANT="full"
+SUGGESTED_VARIANT="qwen4"
 if [[ -n "${VRAM_MIB}" ]] && [[ "${VRAM_MIB}" -lt 20000 ]]; then
     SUGGESTED_VARIANT="1bit"
 fi
 SUGGESTED_VARIANT="$(config_get VARIANT "${SUGGESTED_VARIANT}")"
+# The Qwen3.8-27B full variant of older installs was replaced by Qwen4-35B-A3B.
+[[ "${SUGGESTED_VARIANT}" != "full" ]] || SUGGESTED_VARIANT="qwen4"
 echo "==> GPU memory: ${VRAM_MIB:-unknown} MiB"
-ask VARIANT "Model variant: full (24 GB GPU) or 1bit (~8 GB GPU)" "${SUGGESTED_VARIANT}"
-ask MODEL_DIR "Model directory (~20 GB)" "$(config_get MODEL_DIR "${SCRIPT_DIR}/models")"
+ask VARIANT "Model variant: qwen4 (Qwen4-35B-A3B, 24 GB GPU + 32 GB RAM) or 1bit (Qwen3.8-27B, ~8 GB GPU)" "${SUGGESTED_VARIANT}"
+ask MODEL_DIR "Model directory (~33 GB, ~6 GB for 1bit)" "$(config_get MODEL_DIR "${SCRIPT_DIR}/models")"
 ask PORT "API port" "$(config_get PORT 8080)"
 ask OPENCODE_CONFIG "opencode config to register the models in" "${HOME}/.config/opencode/opencode.json"
 
 case "${VARIANT}" in
-    full|1bit) ;;
-    *) echo "!! VARIANT must be full or 1bit" >&2; exit 1 ;;
+    qwen4|1bit) ;;
+    *) echo "!! VARIANT must be qwen4 or 1bit" >&2; exit 1 ;;
 esac
 
-HF_REPO="${HF_REPO:-unsloth/Qwen3.8-27B-GGUF}"
+HF_REPO="${HF_REPO:-unsloth/Qwen4-35B-A3B-GGUF}"
 QUANT="${QUANT:-UD-IQ4_XS}"
+CTX="${CTX:-262144}"
+OUT="${OUT:-65536}"
+MMPROJ_URL="${MMPROJ_URL:-https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-Qwen4-35B-A3B-Q8_0.gguf}"
+ONEBIT_HF_REPO="${ONEBIT_HF_REPO:-unsloth/Qwen3.8-27B-GGUF}"
 ONEBIT_QUANT="${ONEBIT_QUANT:-UD-IQ1_S}"
-MMPROJ_URL="${MMPROJ_URL:-https://huggingface.co/ggml-org/Qwen3.8-27B-GGUF/resolve/main/mmproj-Qwen3.8-27B-Q8_0.gguf}"
+ONEBIT_CTX="${ONEBIT_CTX:-98304}"
+ONEBIT_OUT="${ONEBIT_OUT:-16384}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 PROVIDER="${PROVIDER:-sqush}"
 PROVIDER_NAME="${PROVIDER_NAME:-Sqush}"
-CTX="${CTX:-262144}"
-OUT="${OUT:-65536}"
-ONEBIT_CTX="${ONEBIT_CTX:-98304}"
-ONEBIT_OUT="${ONEBIT_OUT:-16384}"
 MODEL_DIR="$(mkdir -p "${MODEL_DIR}" && cd "${MODEL_DIR}" && pwd)"
 
 for key in VARIANT MODEL_DIR PORT PROVIDER ${PASSED_SETTINGS[@]+"${PASSED_SETTINGS[@]}"}; do
@@ -82,16 +86,25 @@ if ! command -v llama >/dev/null 2>&1; then
     export PATH="${HOME}/.local/bin:${PATH}"
 fi
 
+# $1: repo, $2: quant, $3: file name prefix. Skips the download if the file is already in MODEL_DIR.
+download_model() {
+    if find "${MODEL_DIR}" \( -name "$3-$2.gguf" -o -name "$3-$2-00001-of-*.gguf" \) 2>/dev/null | grep -q .; then
+        echo "==> $3 $2 already in ${MODEL_DIR}"
+    else
+        echo "==> downloading $1:$2 into ${MODEL_DIR}"
+        llama download --no-mmproj -hf "$1:$2"
+    fi
+}
+
 export LLAMA_CACHE="${MODEL_DIR}"
 if [[ "${VARIANT}" == "1bit" ]]; then
-    echo "==> downloading ${HF_REPO}:${ONEBIT_QUANT} into ${MODEL_DIR}"
-    llama download --no-mmproj -hf "${HF_REPO}:${ONEBIT_QUANT}"
+    download_model "${ONEBIT_HF_REPO}" "${ONEBIT_QUANT}" "Qwen3.8-27B"
 else
-    echo "==> downloading ${HF_REPO}:${QUANT} into ${MODEL_DIR}"
-    llama download --no-mmproj -hf "${HF_REPO}:${QUANT}"
-    # The model repo only ships BF16/F16 projectors; Q8_0 keeps vision within 24 GB at full context.
+    # Two files: the weights and the engram table (per_layer_token_embd), which serve.sh keeps off the GPU.
+    download_model "${HF_REPO}" "${QUANT}" "Qwen4-35B-A3B"
+    # The model repo only ships BF16/F16/F32 projectors; Q8_0 keeps vision within 24 GB at full context.
     MMPROJ_FILE="${MODEL_DIR}/$(basename "${MMPROJ_URL}")"
-    if [[ ! -s "${MMPROJ_FILE}" ]]; then
+    if ! find "${MODEL_DIR}" -name "$(basename "${MMPROJ_URL}")" -size +1M 2>/dev/null | grep -q .; then
         echo "==> downloading the vision projector into ${MMPROJ_FILE}"
         curl -fL --retry 3 -o "${MMPROJ_FILE}.part" "${MMPROJ_URL}"
         mv "${MMPROJ_FILE}.part" "${MMPROJ_FILE}"
@@ -110,11 +123,13 @@ register_models() {
     mkdir -p "$(dirname "${cfg}")"
     [[ -s "${cfg}" ]] || echo '{"$schema": "https://opencode.ai/config.json"}' > "${cfg}"
 
+    # The Qwen3.8-27B full models of older installs are gone: drop their entries.
+    models='| del(.provider[$prov].models["qwen3.8-27b", "qwen3.8-27b-vision"])'
     if [[ "${VARIANT}" == "1bit" ]]; then
-        models='| .provider[$prov].models["qwen3.8-27b-1bit"] = entry("Qwen 3.8 27b 1-bit"; ["text"])'
+        models+=' | .provider[$prov].models["qwen3.8-27b-1bit"] = entry("Qwen 3.8 27b 1-bit"; ["text"])'
     else
-        models='| .provider[$prov].models["qwen3.8-27b"] = entry("Qwen 3.8 27b"; ["text"])
-                | .provider[$prov].models["qwen3.8-27b-vision"] = entry("Qwen 3.8 27b Visual"; ["text", "image"])'
+        models+=' | .provider[$prov].models["qwen4-35b-a3b"] = entry("Qwen 4 35b A3B"; ["text"])
+                  | .provider[$prov].models["qwen4-35b-a3b-vision"] = entry("Qwen 4 35b A3B Visual"; ["text", "image"])'
     fi
     if ! jq --arg prov "${PROVIDER}" --arg provname "${PROVIDER_NAME}" --arg base "${API_BASE}" \
        --argjson ctx "${MODEL_CTX}" --argjson out "${MODEL_OUT}" \
@@ -158,7 +173,7 @@ if [[ "${VARIANT}" == "1bit" ]]; then
     echo "Done. Start the server with ./serve.sh (opencode model: ${PROVIDER}/qwen3.8-27b-1bit)"
 else
     echo "Done. Start the server with ./serve.sh, or ./serve.sh --vision for images"
-    echo "opencode models: ${PROVIDER}/qwen3.8-27b, ${PROVIDER}/qwen3.8-27b-vision"
+    echo "opencode models: ${PROVIDER}/qwen4-35b-a3b, ${PROVIDER}/qwen4-35b-a3b-vision"
 fi
 
 [[ -z "${REGISTER_FAILED:-}" ]] || exit 1

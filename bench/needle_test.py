@@ -12,7 +12,7 @@ from common import DEFAULT_HOST, chat, filler, print_timings
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--model", default="qwen3.8-27b")
+    ap.add_argument("--model", default="qwen4-35b-a3b")
     ap.add_argument("--reps", type=int, default=418)
     ap.add_argument("--key", default="")
     ap.add_argument("--query-bottom", action="store_true", help="put the question before the filler instead of after")

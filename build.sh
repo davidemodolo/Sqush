@@ -10,7 +10,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_DIR="${LLAMA_SRC:-${SCRIPT_DIR}/llama.cpp}"
 PATCH_DIR="${SCRIPT_DIR}/patches"
 LLAMA_REPO="${LLAMA_REPO:-https://github.com/ggml-org/llama.cpp}"
-LLAMA_COMMIT="${LLAMA_COMMIT:-50f068ffffc3e0e4c9c2e4139281c6075224f429}"
+LLAMA_COMMIT="${LLAMA_COMMIT:-74e7f44650e264c311e777cd894e24f9847dc050}"
 JOBS="${JOBS:-$(nproc)}"
 
 CMAKE_VERSION="4.4.3"

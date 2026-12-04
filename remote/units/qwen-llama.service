@@ -1,5 +1,5 @@
 [Unit]
-Description=Qwen3.8-27B llama.cpp server
+Description=Sqush llama.cpp server
 
 [Service]
 Type=simple
