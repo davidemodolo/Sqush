@@ -11,7 +11,7 @@ from common import DEFAULT_HOST, chat, filler, print_timings
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default=DEFAULT_HOST)
-    ap.add_argument("--model", default="qwen3.8-27b")
+    ap.add_argument("--model", default="qwen4-35b-a3b")
     ap.add_argument("--reps", type=int, default=70, help="number of paragraph block repetitions")
     ap.add_argument("--max-tokens", type=int, default=32)
     args = ap.parse_args()

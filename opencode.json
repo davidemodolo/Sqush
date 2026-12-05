@@ -8,8 +8,8 @@
         "baseURL": "http://127.0.0.1:8080/v1"
       },
       "models": {
-        "qwen3.8-27b": {
-          "name": "Qwen 3.8 27b",
+        "qwen4-35b-a3b": {
+          "name": "Qwen 4 35b A3B",
           "reasoning": true,
           "tools": true,
           "modalities": {
@@ -25,8 +25,8 @@
             "output": 65536
           }
         },
-        "qwen3.8-27b-vision": {
-          "name": "Qwen 3.8 27b Visual",
+        "qwen4-35b-a3b-vision": {
+          "name": "Qwen 4 35b A3B Visual",
           "reasoning": true,
           "tools": true,
           "modalities": {

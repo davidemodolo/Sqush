@@ -1,8 +1,8 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 4469612..8dcab14 100644
+index 7b9db42..7bb78a5 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -2456,6 +2456,42 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2455,6 +2455,42 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.cache_type_v = kv_cache_type_from_str(value);
          }
      ).set_env("LLAMA_ARG_CACHE_TYPE_V"));
@@ -46,12 +46,12 @@ index 4469612..8dcab14 100644
          {"--hellaswag"},
          "compute HellaSwag score over random tasks from datafile supplied with -f",
 diff --git a/common/common.cpp b/common/common.cpp
-index d162a38..56f507d 100644
+index 9ea6b51..e3d9e35 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1752,6 +1752,20 @@ struct llama_context_params common_context_params_to_llama(const common_params &
-     cparams.type_k = params.cache_type_k;
-     cparams.type_v = params.cache_type_v;
+@@ -1781,6 +1781,20 @@ struct llama_context_params common_context_params_to_llama(const common_params &
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
  
 +    if (!params.kv_stages.empty()) {
 +        cparams.type_k = params.kv_stages[0];
@@ -71,10 +71,10 @@ index d162a38..56f507d 100644
  }
  
 diff --git a/common/common.h b/common/common.h
-index 4e9448b..9f0f7c6 100644
+index e5f4fb2..293d822 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -587,6 +587,11 @@ struct common_params {
+@@ -617,6 +617,11 @@ struct common_params {
      ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
      ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
  
@@ -83,14 +83,14 @@ index 4e9448b..9f0f7c6 100644
 +    std::vector<ggml_type> kv_stages;
 +    uint32_t kv_requant_margin = 4096; // convert when the number of free KV cells drops below this
 +
-     common_conversation_mode conversation_mode = COMMON_CONVERSATION_MODE_AUTO;
+     size_t moe_cache_size      = 0;    // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
+     float  moe_cache_cpu_share = 0.0f; // share of the MoE cache misses computed on the CPU instead of uploaded
  
-     // multimodal models (see tools/mtmd)
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index d34d1c9..acb94da 100644
+index db54aef..9a174f7 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
-@@ -2520,6 +2520,10 @@ common_params common_base_params_to_speculative(const common_params & params) {
+@@ -3188,6 +3188,10 @@ common_params common_base_params_to_speculative(const common_params & params) {
  
      result.cache_type_k  = params_spec.cache_type_k;
      result.cache_type_v  = params_spec.cache_type_v;
@@ -102,22 +102,22 @@ index d34d1c9..acb94da 100644
      result.n_outputs_max_per_seq = 1;
  
 diff --git a/include/llama.h b/include/llama.h
-index ef7a012..8be064c 100644
+index 9cc17a8..93d1004 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -45,6 +45,9 @@
  #define LLAMA_SESSION_MAGIC   LLAMA_FILE_MAGIC_GGSN
- #define LLAMA_SESSION_VERSION 10
+ #define LLAMA_SESSION_VERSION 11
  
 +// maximum number of dynamic KV cache quantization stages
 +#define LLAMA_KV_STAGES_MAX 8
 +
  #define LLAMA_STATE_SEQ_MAGIC   LLAMA_FILE_MAGIC_GGSQ
- #define LLAMA_STATE_SEQ_VERSION 3
+ #define LLAMA_STATE_SEQ_VERSION 4
  
-@@ -389,6 +392,14 @@ extern "C" {
-         enum ggml_type type_k; // data type for K cache [EXPERIMENTAL]
-         enum ggml_type type_v; // data type for V cache [EXPERIMENTAL]
+@@ -409,6 +412,14 @@ extern "C" {
+         size_t moe_cache_size;      // device cache in bytes for the experts kept in host memory, split among the devices like the layers, 0 = disabled [EXPERIMENTAL]
+         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
  
 +        // dynamic KV cache quantization: kv_stages[0] (must match type_k/type_v) is converted to each
 +        // following type as the cache fills, with memory sized for the last one; kv_stages_n <= 1 disables it
@@ -131,12 +131,12 @@ index ef7a012..8be064c 100644
          // if it returns true, execution of llama_decode() will be aborted
          // currently works only with CPU execution
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 9aed801..e138743 100644
+index 8de28ed..1f32a49 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -272,6 +272,12 @@ llama_context::llama_context(
-     cparams.op_offload = params.op_offload;
-     cparams.kv_unified = params.kv_unified;
+@@ -356,6 +356,17 @@ llama_context::llama_context(
+     cparams.moe_cache_size      = params.moe_cache_size;
+     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
  
 +    cparams.kv_stages_n = std::min<uint32_t>(params.kv_stages_n, LLAMA_KV_STAGES_MAX);
 +    for (uint32_t i = 0; i < cparams.kv_stages_n; ++i) {
@@ -144,10 +144,15 @@ index 9aed801..e138743 100644
 +    }
 +    cparams.kv_requant_margin = params.kv_requant_margin;
 +
-     // initialized later
-     cparams.pipeline_parallel = false;
- 
-@@ -387,6 +393,10 @@ llama_context::llama_context(
++    // dynamic KV quantization rotates the cache from the first stage, so the graph has to reserve the rotation nodes
++    if (cparams.kv_stages_n > 1) {
++        cparams.kv_quantized = true;
++    }
++
+     // resolved after flash attention, see resolve_fused_ops()
+     {
+         cparams.fused_kv_rows = false;
+@@ -520,6 +531,10 @@ llama_context::llama_context(
          llama_memory_params params_mem = {
              /*.type_k    =*/ params.type_k,
              /*.type_v    =*/ params.type_v,
@@ -158,7 +163,7 @@ index 9aed801..e138743 100644
              /*.swa_full  =*/ params.swa_full,
              /*.ctx_type  =*/ cparams.ctx_type,
              /*.mem_other =*/ llama_get_memory(cparams.ctx_other),
-@@ -1786,6 +1796,13 @@ int llama_context::decode(const llama_batch & batch_inp) {
+@@ -2320,6 +2335,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          break;
      }
  
@@ -172,10 +177,10 @@ index 9aed801..e138743 100644
      // reserve output buffer
      if (output_reserve(n_outputs_all) < n_outputs_all) {
          LLAMA_LOG_ERROR("%s: could not reserve space for batch with %d outputs\n", __func__, n_outputs_all);
-@@ -3617,6 +3634,9 @@ llama_context_params llama_context_default_params() {
-         /*.cb_eval_user_data           =*/ nullptr,
-         /*.type_k                      =*/ GGML_TYPE_F16,
+@@ -4474,6 +4496,9 @@ llama_context_params llama_context_default_params() {
          /*.type_v                      =*/ GGML_TYPE_F16,
+         /*.moe_cache_size              =*/ 0,
+         /*.moe_cache_cpu_share         =*/ 0.0f,
 +        /*.kv_stages_n                 =*/ 0,
 +        /*.kv_stages                   =*/ {},
 +        /*.kv_requant_margin           =*/ 0,
@@ -183,12 +188,12 @@ index 9aed801..e138743 100644
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
-index 574ce95..58f7784 100644
+index d1e7e12..40ddbc1 100644
 --- a/src/llama-cparams.h
 +++ b/src/llama-cparams.h
-@@ -54,6 +54,11 @@ struct llama_cparams {
-     bool kv_unified;
-     bool pipeline_parallel;
+@@ -59,6 +59,11 @@ struct llama_cparams {
+     size_t moe_cache_size;
+     float  moe_cache_cpu_share;
  
 +    // dynamic KV cache quantization
 +    uint32_t       kv_stages_n;
@@ -196,13 +201,13 @@ index 574ce95..58f7784 100644
 +    uint32_t       kv_requant_margin;
 +
      std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
- 
-     enum llama_context_type ctx_type;
+     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
+     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index 8fafcd1..cc755c1 100644
+index 80742ed..c743ab7 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -13,6 +13,7 @@
+@@ -12,6 +12,7 @@
  #include <limits>
  #include <map>
  #include <stdexcept>
@@ -210,7 +215,7 @@ index 8fafcd1..cc755c1 100644
  #include <unordered_map>
  
  static bool ggml_is_power_of_2(int n) {
-@@ -63,6 +64,71 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
+@@ -62,6 +63,73 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
  // llama_kv_cache
  //
  
@@ -246,6 +251,8 @@ index 8fafcd1..cc755c1 100644
 +}
 +
 +// cells per stage when each buffer type holds the last stage at kv_size cells
++// the earlier stages are rounded down to n_pad cells, so the number of cells used by the attention
++// (get_n_kv) stays in step with caches that mirror this one at the full size (e.g. the qwen4exp indexer)
 +static std::vector<uint32_t> kv_stage_capacities(
 +        const std::vector<ggml_type> & types, const std::vector<kv_layer_dims> & dims,
 +        uint32_t n_stream, uint32_t kv_size, uint32_t n_pad) {
@@ -272,8 +279,8 @@ index 8fafcd1..cc755c1 100644
 +        }
 +    }
 +
-+    for (auto & cap : capacity) {
-+        cap -= cap % n_pad;
++    for (size_t s = 0; s + 1 < capacity.size(); ++s) {
++        capacity[s] -= capacity[s] % n_pad;
 +    }
 +
 +    return capacity;
@@ -281,25 +288,25 @@ index 8fafcd1..cc755c1 100644
 +
  llama_kv_cache::llama_kv_cache(
          const llama_model & model,
-         const llama_hparams & hparams,
-@@ -80,7 +146,8 @@ llama_kv_cache::llama_kv_cache(
-     const layer_filter_cb & filter,
+                      bool   no_alloc,
+@@ -80,7 +148,8 @@ llama_kv_cache::llama_kv_cache(
      const  layer_reuse_cb & reuse,
      const  layer_share_cb & share,
--             const char *   name_tag) :
-+             const char *   name_tag,
+                const char * name_tag,
+-                     bool   is_indexer) :
++                     bool   is_indexer,
 +    const llama_kv_stages & stages) :
      model(model), hparams(hparams), v_trans(v_trans),
-     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_pad(n_pad), n_swa(n_swa), swa_type(swa_type),
-     other(static_cast<llama_kv_cache *>(mem_other)),
-@@ -98,10 +165,62 @@ llama_kv_cache::llama_kv_cache(
+     n_seq_max(n_seq_max), n_stream(unified ? 1 : n_seq_max), n_swa(n_swa), is_indexer(is_indexer),
+     attn_rot_bufs(no_alloc), swa_type(swa_type), ctxs_bufs(no_alloc),
+@@ -99,8 +168,66 @@ llama_kv_cache::llama_kv_cache(
          }
      }
  
 +    kv_stages = stages;
 +
 +    // dynamic quantization of the K/V cache is only possible when the cache owns its tensors,
-+    // is not transposed (which requires flash attention) and uses a regular allocation
++    // is not transposed (which requires flash attention) and has a single stream
 +    if (kv_stages.enabled()) {
 +        if (other) {
 +            LLAMA_LOG_WARN("%s: dynamic KV quantization is not supported for shared caches - disabling\n", __func__);
@@ -311,8 +318,11 @@ index 8fafcd1..cc755c1 100644
 +            // the streams are converted in place, which only keeps the layout of a single stream
 +            LLAMA_LOG_WARN("%s: dynamic KV quantization requires a unified KV cache (--kv-unified) - disabling\n", __func__);
 +            kv_stages.types.clear();
-+        } else if (hparams.no_alloc) {
-+            LLAMA_LOG_WARN("%s: dynamic KV quantization is not supported for this model - disabling\n", __func__);
++        } else if (no_alloc) {
++            // memory measurement only: the buffers hold the last stage at the full context, which is what a
++            // single cache of the last type needs, so measure that
++            type_k = kv_stages.types.back();
++            type_v = kv_stages.types.back();
 +            kv_stages.types.clear();
 +        } else if (kv_stages.types[0] != type_k || kv_stages.types[0] != type_v) {
 +            LLAMA_LOG_WARN("%s: first KV stage (%s) does not match the cache types (%s/%s) - using the stage type\n", __func__,
@@ -323,8 +333,9 @@ index 8fafcd1..cc755c1 100644
 +        }
 +    }
 +
-     GGML_ASSERT(kv_size % n_pad == 0);
- 
++    // rotate the cache from the start so the stored values keep their representation across the stages
++    const bool force_rot = kv_stages.enabled();
++
      const uint32_t n_layer = hparams.n_layer_all;
  
 +    const bool is_mla = hparams.is_mla();
@@ -355,7 +366,7 @@ index 8fafcd1..cc755c1 100644
      // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
      struct ggml_backend_buft_comparator {
          bool operator()(const ggml_backend_buffer_type_t & lhs, const ggml_backend_buffer_type_t & rhs) const {
-@@ -115,7 +234,7 @@ llama_kv_cache::llama_kv_cache(
+@@ -114,7 +241,7 @@ llama_kv_cache::llama_kv_cache(
          auto it = ctx_map.find(buft);
          if (it == ctx_map.end()) {
              ggml_init_params params = {
@@ -364,13 +375,13 @@ index 8fafcd1..cc755c1 100644
                  /*.mem_buffer =*/ NULL,
                  /*.no_alloc   =*/ true,
              };
-@@ -133,6 +252,13 @@ llama_kv_cache::llama_kv_cache(
+@@ -132,6 +259,13 @@ llama_kv_cache::llama_kv_cache(
          return it->second.get();
      };
  
 +    // the K/V buffers hold the last stage at the full context; earlier stages get fewer cells
 +    if (kv_stages.enabled()) {
-+        kv_stage_capacity = kv_stage_capacities(kv_stages.types, layer_dims, n_stream, kv_size, n_pad);
++        kv_stage_capacity = kv_stage_capacities(kv_stages.types, layer_dims, n_stream, kv_size, 256);
 +    }
 +
 +    const uint32_t kv_size_cur = kv_stage_capacity.empty() ? kv_size : kv_stage_capacity[0];
@@ -378,7 +389,7 @@ index 8fafcd1..cc755c1 100644
      GGML_ASSERT(n_stream == 1 || n_stream == n_seq_max);
  
      v_heads.resize(n_stream);
-@@ -142,7 +268,7 @@ llama_kv_cache::llama_kv_cache(
+@@ -141,7 +275,7 @@ llama_kv_cache::llama_kv_cache(
  
      v_cells.resize(n_stream);
      for (uint32_t s = 0; s < n_stream; ++s) {
@@ -387,7 +398,7 @@ index 8fafcd1..cc755c1 100644
      }
  
      // by default, all sequence ids are mapped to the 0th stream
-@@ -161,8 +287,6 @@ llama_kv_cache::llama_kv_cache(
+@@ -160,8 +294,6 @@ llama_kv_cache::llama_kv_cache(
                  __func__, hparams.n_embd_v_gqa_max());
      }
  
@@ -396,7 +407,7 @@ index 8fafcd1..cc755c1 100644
      for (uint32_t il = 0; il < n_layer; il++) {
          if (!hparams.has_kv(il)) {
              LLAMA_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
-@@ -231,23 +355,46 @@ llama_kv_cache::llama_kv_cache(
+@@ -230,23 +362,51 @@ llama_kv_cache::llama_kv_cache(
          const bool has_k = true;
          const bool has_v = !is_mla;
  
@@ -408,9 +419,9 @@ index 8fafcd1..cc755c1 100644
 -        has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
 -        has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
 +        for (uint32_t is = 0; is < n_stage; ++is) {
-+            const ggml_type type_ks = kv_stages.enabled() ? kv_stages.types[is] : type_k;
-+            const ggml_type type_vs = kv_stages.enabled() ? kv_stages.types[is] : type_v;
-+            const uint32_t kv_size_s = kv_stage_capacity.empty() ? kv_size : kv_stage_capacity[is];
++            const ggml_type type_ks   = kv_stages.enabled() ? kv_stages.types[is] : type_k;
++            const ggml_type type_vs   = kv_stages.enabled() ? kv_stages.types[is] : type_v;
++            const uint32_t  kv_size_s = kv_stage_capacity.empty() ? kv_size : kv_stage_capacity[is];
  
 -        std::vector<ggml_tensor *> k_stream;
 -        std::vector<ggml_tensor *> v_stream;
@@ -420,8 +431,13 @@ index 8fafcd1..cc755c1 100644
 -        for (uint32_t s = 0; s < n_stream; ++s) {
 -            k_stream.push_back(has_k ? ggml_view_2d(ctx, k, n_embd_k_gqa, kv_size, k->nb[1], s*k->nb[2]) : nullptr);
 -            v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size, v->nb[1], s*v->nb[2]) : nullptr);
-+            has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
-+            has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
++            if (n_stage == 1) {
++                has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
++                has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
++            } else {
++                has_k && ggml_format_name(k, "cache_%sk_l%d_s%u", name_tag, il, is);
++                has_v && ggml_format_name(v, "cache_%sv_l%d_s%u", name_tag, il, is);
++            }
 +
 +            std::vector<ggml_tensor *> k_stream;
 +            std::vector<ggml_tensor *> v_stream;
@@ -431,12 +447,12 @@ index 8fafcd1..cc755c1 100644
 +                v_stream.push_back(has_v ? ggml_view_2d(ctx, v, n_embd_v_gqa, kv_size_s, v->nb[1], s*v->nb[2]) : nullptr);
 +            }
 +
-+            layer_stages.push_back({ il, k, v, k_stream, v_stream, });
++            layer_stages.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
          }
  
          map_layer_ids[il] = layers.size();
  
--        layers.push_back({ il, k, v, k_stream, v_stream, });
+-        layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
 +        layers.push_back(layer_stages[0]);
 +
 +        if (kv_stages.enabled()) {
@@ -453,16 +469,25 @@ index 8fafcd1..cc755c1 100644
      }
  
      if (reuse) {
-@@ -282,6 +429,8 @@ llama_kv_cache::llama_kv_cache(
-             for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
-                 t->buffer = buf; // set dummy buffer for KV cache so that the backend scheduler won't try to allocate it
-             }
-+        } else if (kv_stages.enabled()) {
+@@ -275,7 +435,16 @@ llama_kv_cache::llama_kv_cache(
+ 
+     // allocate the tensors and initialize the buffers to avoid NaNs in the padding
+     for (auto & [buft, ctx] : ctx_map) {
+-        ggml_backend_buffer_t buf = ctxs_bufs.emplace(std::move(ctx), buft, "kv cache");
++        ggml_backend_buffer_t buf = nullptr;
++
++        if (kv_stages.enabled()) {
++            // the tensors of all stages share one region per K/V tensor, sized for the last stage
 +            buf = alloc_stage_buffer(buft, layer_bufts);
-         } else {
-             buf = ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft); // real buffer
-         }
-@@ -299,10 +448,28 @@ llama_kv_cache::llama_kv_cache(
++            ggml_backend_buffer_clear(buf, 0);
++            ctxs_bufs.bufs.emplace_back(std::move(ctx), ggml_backend_buffer_ptr(buf));
++        } else {
++            buf = ctxs_bufs.emplace(std::move(ctx), buft, "kv cache");
++        }
+ 
+         LLAMA_LOG_INFO("%s: %10s KV buffer size = %8.2f MiB\n", __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf)/1024.0/1024.0);
+     }
+@@ -284,10 +453,28 @@ llama_kv_cache::llama_kv_cache(
          const size_t memory_size_k = size_k_bytes();
          const size_t memory_size_v = size_v_bytes();
  
@@ -494,32 +519,25 @@ index 8fafcd1..cc755c1 100644
      }
  
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
-@@ -319,10 +486,14 @@ llama_kv_cache::llama_kv_cache(
-             LLAMA_LOG_WARN("%s: attention rotation force disabled (LLAMA_ATTN_ROT_DISABLE)\n", __func__);
-         }
- 
-+        // when dynamic KV quantization is enabled, rotate the cache from the start so that the
-+        // stored values do not change representation when the type changes
-+        const bool force_rot = kv_stages.enabled();
-+
-         attn_rot_k =
+@@ -311,7 +498,7 @@ llama_kv_cache::llama_kv_cache(
+         bool attn_rot_k =
              !attn_rot_disable &&
              n_embd_head_k_all > 0 &&
 -            ggml_is_quantized(type_k) &&
 +            (ggml_is_quantized(type_k) || force_rot) &&
              hparams.n_embd_head_k() % 64 == 0;
  
-         // always create Hadamard rotation tensors for DeepSeek lightning indexers
-@@ -335,7 +506,7 @@ llama_kv_cache::llama_kv_cache(
-         attn_rot_v =
+         // always create Hadamard rotation tensors for lightning indexer keys
+@@ -322,7 +509,7 @@ llama_kv_cache::llama_kv_cache(
+         const bool attn_rot_v =
              !attn_rot_disable &&
              n_embd_head_v_all > 0 &&
 -            ggml_is_quantized(type_v) &&
 +            (ggml_is_quantized(type_v) || force_rot) &&
              hparams.n_embd_head_v() % 64 == 0;
-     }
  
-@@ -700,6 +871,278 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown()
+         if (attn_rot_k) {
+@@ -735,6 +922,302 @@ std::map<ggml_backend_buffer_type_t, size_t> llama_kv_cache::memory_breakdown()
      return ret;
  }
  
@@ -733,8 +751,15 @@ index 8fafcd1..cc755c1 100644
 +        }
 +    }
 +
++    // the rotation matrices are created once for the active layers (init_rotation) and are the same for every stage
++    std::vector<kv_layer> layers_next = layers_new;
++    for (size_t l = 0; l < layers.size(); ++l) {
++        layers_next[l].k_rot = layers[l].k_rot;
++        layers_next[l].v_rot = layers[l].v_rot;
++    }
++
 +    kv_stage_cur = stage;
-+    layers = layers_new;
++    layers = std::move(layers_next);
 +
 +    for (uint32_t s = 0; s < n_stream; ++s) {
 +        v_cells[s].resize_preserve(cap_new);
@@ -787,6 +812,23 @@ index 8fafcd1..cc755c1 100644
 +    return false;
 +}
 +
++void llama_kv_cache::set_n_cells(uint32_t n) {
++    GGML_ASSERT(kv_stages_layers.empty());
++
++    for (const auto & layer : layers) {
++        GGML_ASSERT(n <= (uint32_t) layer.k->ne[1]);
++    }
++
++    for (uint32_t s = 0; s < n_stream; ++s) {
++        if (v_cells[s].size() == n) {
++            continue;
++        }
++
++        v_cells[s].resize_preserve(n);
++        v_heads[s] = std::min(v_heads[s], n > 0 ? n - 1 : 0);
++    }
++}
++
 +bool llama_kv_cache::check_and_clear_requantized() {
 +    const bool res = kv_requantized;
 +
@@ -798,7 +840,7 @@ index 8fafcd1..cc755c1 100644
  llama_memory_context_ptr llama_kv_cache::init_batch(
              llama_batch_allocr & balloc,
              uint32_t n_ubatch,
-@@ -725,7 +1168,7 @@ llama_memory_context_ptr llama_kv_cache::init_batch(
+@@ -758,7 +1241,7 @@ llama_memory_context_ptr llama_kv_cache::init_batch(
              break;
          }
  
@@ -807,7 +849,7 @@ index 8fafcd1..cc755c1 100644
          if (sinfos.empty()) {
              break;
          }
-@@ -749,6 +1192,21 @@ llama_memory_context_ptr llama_kv_cache::init_update(llama_context * lctx, bool
+@@ -782,6 +1265,21 @@ llama_memory_context_ptr llama_kv_cache::init_update(llama_context * lctx, bool
      return std::make_unique<llama_kv_cache_context>(this, lctx, do_shift, std::move(sc_info));
  }
  
@@ -829,9 +871,9 @@ index 8fafcd1..cc755c1 100644
  llama_kv_cache::slot_info_vec_t llama_kv_cache::prepare(const std::vector<llama_ubatch> & ubatches) {
      llama_kv_cache::slot_info_vec_t res;
  
-@@ -2099,7 +2557,16 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
- 
-     GGML_UNUSED(flags);
+@@ -2374,7 +2872,16 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+         return;
+     }
  
 -    io.write(&n_stream, sizeof(n_stream));
 +    if (kv_stages_layers.empty()) {
@@ -847,7 +889,7 @@ index 8fafcd1..cc755c1 100644
  
      for (uint32_t s = 0; s < n_stream; ++s) {
          cell_ranges_t cr { s, {} };
-@@ -2191,6 +2658,22 @@ const slot_info_vec_t *   sinfos_in) {
+@@ -2468,6 +2975,22 @@ const slot_info_vec_t *   sinfos_in) {
  
      uint32_t n_stream_cur;
      io.read(&n_stream_cur, sizeof(n_stream_cur));
@@ -870,7 +912,7 @@ index 8fafcd1..cc755c1 100644
      if (n_stream_cur != n_stream) {
          throw std::runtime_error("n_stream mismatch");
      }
-@@ -2201,6 +2684,18 @@ const slot_info_vec_t *   sinfos_in) {
+@@ -2478,6 +3001,18 @@ const slot_info_vec_t *   sinfos_in) {
          clear(true);
      }
  
@@ -890,21 +932,21 @@ index 8fafcd1..cc755c1 100644
          uint32_t cell_count;
          io.read(&cell_count, sizeof(cell_count));
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index c4d8699..3f90012 100644
+index acff46e..6a8c970 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
-@@ -114,7 +114,9 @@ public:
-         const  layer_reuse_cb & reuse,
-         const  layer_share_cb & share,
+@@ -116,7 +116,9 @@ public:
          // a model can hold more than one cache, so the tensor names have to stay unique
--                 const char *   name_tag = "");
-+                 const char *   name_tag = "",
+                  const char *   name_tag = "",
+         // lightning indexer keys are rotated with the indexer RoPE parameters
+-                       bool   is_indexer = false);
++                       bool   is_indexer = false,
 +        // dynamic quantization stages for the K/V cache
 +        const llama_kv_stages & stages = {});
  
      ~llama_kv_cache() = default;
  
-@@ -133,6 +135,8 @@ public:
+@@ -135,6 +137,8 @@ public:
  
      bool get_can_shift() const override;
  
@@ -913,17 +955,24 @@ index c4d8699..3f90012 100644
      void clear(bool data) override;
  
      bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
-@@ -201,6 +205,9 @@ public:
+@@ -222,6 +226,16 @@ public:
      // return empty vector on failure
      slot_info_vec_t prepare(const std::vector<llama_ubatch> & ubatches);
  
 +    // prepare(), switching the quantization stage when the cache emptied out or is full
 +    slot_info_vec_t prepare_staged(const std::vector<llama_ubatch> & ubatches);
 +
++    // use only the first n cells of the allocated tensors, keeping the cells in use
++    // for a cache that mirrors a dynamically quantized one cell for cell (qwen4exp indexer)
++    void set_n_cells(uint32_t n);
++
++    // the number of dynamic quantization stages, 1 when disabled
++    uint32_t get_n_stages() const { return kv_stages_layers.empty() ? 1 : (uint32_t) kv_stages_layers.size(); }
++
      bool update(llama_context * lctx, bool do_shift, const stream_copy_info & sc_info);
  
      // find a slot of kv cells that can hold the ubatch
-@@ -310,6 +317,35 @@ private:
+@@ -348,6 +362,35 @@ private:
  
      std::vector<kv_layer> layers;
  
@@ -960,10 +1009,10 @@ index c4d8699..3f90012 100644
      std::unordered_map<int32_t, int32_t> map_layer_ids;
  
 diff --git a/src/llama-kv-cells.h b/src/llama-kv-cells.h
-index 5167c03..fe79bf5 100644
+index 1187cc7..6bde85f 100644
 --- a/src/llama-kv-cells.h
 +++ b/src/llama-kv-cells.h
-@@ -73,6 +73,26 @@ public:
+@@ -120,6 +120,33 @@ public:
          reset();
      }
  
@@ -985,16 +1034,125 @@ index 5167c03..fe79bf5 100644
 +            shift[i] = 0;
 +            seq[i].reset();
 +        }
++
++        // the transposed sequence bitmaps follow the cell count; the bits past the used cells are all zero
++        for (uint32_t s = 0; s < LLAMA_MAX_SEQ; ++s) {
++            if (!seq_bits[s].empty()) {
++                seq_bits[s].resize((n + 63)/64, 0);
++            }
++        }
 +    }
 +
      bool is_empty(uint32_t i) const {
          assert(i < pos.size());
          assert((pos[i] < 0 && pos[i] == -1) || pos[i] >= 0);
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index 3866d59..b1e3377 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -39,14 +39,15 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+                             /* layer filters */
+     const layer_filter_cb & filter_attn,
+     const layer_filter_cb & filter_recr,
+-    const layer_filter_cb & filter_idx) :
++    const layer_filter_cb & filter_idx,
++    const llama_kv_stages & stages) :
+     llama_memory_hybrid(
+         model,
+         no_alloc,
+         type_k, type_v, v_trans, kv_size, n_swa, swa_type,
+         type_r, type_s, rs_size,
+         n_seq_max, n_rs_seq, rs_replay, offload, unified,
+-        filter_attn, filter_recr),
++        filter_attn, filter_recr, stages),
+     hparams_idx(model.hparams),
+     mem_idx(filter_idx == nullptr ? nullptr : [&] {
+         // MQA with a single key head of indexer_head_size, as llama_kv_cache_dsa shapes its own
+@@ -65,11 +66,24 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+ 
+         LLAMA_LOG_INFO("%s: creating indexer KV cache, size = %u cells\n", __func__, kv_size);
+ 
++        // with dynamic KV quantization the indexer keeps the final stage type for its whole life:
++        // it is small next to the attention cache and converting it would not save memory
++        const ggml_type type_k_idx = stages.enabled() ? stages.types.back() : type_k;
++        const ggml_type type_v_idx = stages.enabled() ? stages.types.back() : type_v;
++
+         return new llama_kv_cache(
+-            model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
++            model, no_alloc, hparams_idx, type_k_idx, type_v_idx, v_trans, offload, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+             nullptr, filter_idx, nullptr, nullptr, "idx_");
+-    }()) {}
++    }()) {
++    sync_idx_size();
++}
++
++void llama_memory_hybrid_idx::sync_idx_size() {
++    if (mem_idx) {
++        mem_idx->set_n_cells(get_mem_attn()->get_size());
++    }
++}
+ 
+ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
+     // note: repeats llama_memory_hybrid::init_batch, as the indexer needs the attention slot infos that the base context hides
+@@ -117,7 +131,8 @@ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr
+         }
+ 
+         // prepare the attention cache
+-        auto heads_attn = get_mem_attn()->prepare(ubatches);
++        auto heads_attn = get_mem_attn()->prepare_staged(ubatches);
++        sync_idx_size();
+         if (heads_attn.empty()) {
+             LLAMA_LOG_ERROR("%s: failed to prepare attention ubatches\n", __func__);
+             return std::make_unique<llama_memory_hybrid_idx_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
+@@ -270,8 +285,16 @@ void llama_memory_hybrid_idx::state_read(llama_io_read_i & io, llama_seq_id seq_
+     llama_kv_cache::slot_info_vec_t sinfos_attn;
+ 
+     try {
++        // a sequence restore replaces the sequence: drop it from the indexer up front, as the attention
++        // cache may do while switching its quantization stage, so the indexer can follow a smaller stage
++        // a partial state (context checkpoint) leaves the attention cells alone, and so must the indexer
++        if (mem_idx && seq_id >= 0 && get_mem_attn()->get_n_stages() > 1 && !(flags & LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
++            mem_idx->seq_rm(seq_id, -1, -1);
++        }
++
+         // the indexer cache has the SWA type of the attention cache, so both read the same partial state
+         get_mem_attn()->state_read_sinfo(io, seq_id, flags, mem_idx ? &sinfos_attn : nullptr, nullptr);
++        sync_idx_size();
+ 
+         get_mem_recr()->state_read(io, seq_id, flags);
+ 
+diff --git a/src/llama-memory-hybrid-idx.h b/src/llama-memory-hybrid-idx.h
+index ebd082a..d975352 100644
+--- a/src/llama-memory-hybrid-idx.h
++++ b/src/llama-memory-hybrid-idx.h
+@@ -40,7 +40,9 @@ public:
+     const layer_filter_cb & filter_attn,
+     const layer_filter_cb & filter_recr,
+                             /* the indexer cache exists only if this is given */
+-    const layer_filter_cb & filter_idx);
++    const layer_filter_cb & filter_idx,
++                            /* dynamic quantization stages of the attention cache; the indexer stays at the last one */
++    const llama_kv_stages & stages = {});
+ 
+     // Defined out of line because kpool_layout is incomplete here.
+     ~llama_memory_hybrid_idx();
+@@ -110,6 +112,10 @@ public:
+     void mem_idx_stale_clear() { mem_idx_stale.fill(POS_CLEAN); }
+ 
+ private:
++    // with dynamic KV quantization the attention cache changes its cell count with the stage:
++    // the indexer uses as many of its cells, so both keep the same n_kv
++    void sync_idx_size();
++
+     // forget seq_id (all of it if seq_id < 0) in every cache at once, so a failed restore cannot leave the caches out of step
+     // seq_id < 0 drops the whole context, as the caches themselves do on a failed restore
+     void state_drop(llama_seq_id seq_id);
 diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
-index 42c7381..5d4e871 100644
+index a93e256..34e528e 100644
 --- a/src/llama-memory-hybrid.cpp
 +++ b/src/llama-memory-hybrid.cpp
-@@ -29,7 +29,8 @@ llama_memory_hybrid::llama_memory_hybrid(
+@@ -30,7 +30,8 @@ llama_memory_hybrid::llama_memory_hybrid(
                       bool   unified,
                              /* layer filters */
      const layer_filter_cb & filter_attn,
@@ -1004,18 +1162,19 @@ index 42c7381..5d4e871 100644
      hparams(model.hparams),
      mem_attn(new llama_kv_cache(
          model,
-@@ -49,7 +50,9 @@ llama_memory_hybrid::llama_memory_hybrid(
+@@ -50,7 +51,10 @@ llama_memory_hybrid::llama_memory_hybrid(
              [&](int32_t il) { return !hparams.is_recr(il); }
              : filter_attn,
          nullptr,
 -        nullptr
 +        nullptr,
 +        "",
++        false,
 +        stages
      )),
      mem_recr(new llama_memory_recurrent(
          model,
-@@ -109,7 +112,7 @@ llama_memory_context_ptr llama_memory_hybrid::init_batch(llama_batch_allocr & ba
+@@ -112,7 +116,7 @@ llama_memory_context_ptr llama_memory_hybrid::init_batch(llama_batch_allocr & ba
          }
  
          // prepare the attention cache
@@ -1024,7 +1183,7 @@ index 42c7381..5d4e871 100644
          if (heads_attn.empty()) {
              LLAMA_LOG_ERROR("%s: failed to prepare attention ubatches\n", __func__);
              return std::make_unique<llama_memory_hybrid_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
-@@ -135,6 +138,10 @@ bool llama_memory_hybrid::get_can_shift() const {
+@@ -138,6 +142,10 @@ bool llama_memory_hybrid::get_can_shift() const {
      return mem_attn->get_can_shift();
  }
  
@@ -1036,10 +1195,10 @@ index 42c7381..5d4e871 100644
      mem_attn->clear(data);
      mem_recr->clear(data);
 diff --git a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
-index 484eafb..5ac13b6 100644
+index b4df21f..301f71d 100644
 --- a/src/llama-memory-hybrid.h
 +++ b/src/llama-memory-hybrid.h
-@@ -39,7 +39,8 @@ public:
+@@ -40,7 +40,8 @@ public:
                       bool   unified,
                              /* layer filters */
      const layer_filter_cb & filter_attn = nullptr,
@@ -1049,7 +1208,7 @@ index 484eafb..5ac13b6 100644
  
      ~llama_memory_hybrid() = default;
  
-@@ -58,6 +59,8 @@ public:
+@@ -59,6 +60,8 @@ public:
  
      bool get_can_shift() const override;
  
@@ -1059,18 +1218,18 @@ index 484eafb..5ac13b6 100644
  
      bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
 diff --git a/src/llama-memory.h b/src/llama-memory.h
-index db82539..e8d1cb3 100644
+index 37d01ed..4d086cc 100644
 --- a/src/llama-memory.h
 +++ b/src/llama-memory.h
-@@ -6,6 +6,7 @@
- #include <map>
+@@ -7,6 +7,7 @@
  #include <memory>
  #include <functional>
+ #include <vector>
 +#include <vector>
  
  struct llama_ubatch;
  
-@@ -14,11 +15,28 @@ class llama_batch_allocr;
+@@ -15,11 +16,28 @@ class llama_batch_allocr;
  class llama_io_write_i;
  class llama_io_read_i;
  
@@ -1099,7 +1258,7 @@ index db82539..e8d1cb3 100644
      // use full-size SWA cache
      bool swa_full;
  
-@@ -100,6 +118,12 @@ struct llama_memory_i {
+@@ -132,6 +150,12 @@ struct llama_memory_i {
      // getters
      virtual bool get_can_shift() const = 0;
  
@@ -1113,10 +1272,10 @@ index db82539..e8d1cb3 100644
      // ops
      //
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 65a6702..9b78139 100644
+index 4de6e71..26f4108 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2206,6 +2206,12 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
+@@ -3021,6 +3021,12 @@ ggml_tensor * llama_model::get_rope_factors(const llama_cparams & cparams, int i
  llama_memory_i * llama_model::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
      llama_memory_i * res;
  
@@ -1126,10 +1285,20 @@ index 65a6702..9b78139 100644
 +        kv_stages.types.clear();
 +    }
 +
-     switch (arch) {
-         // Models that need specific instantiation should be handled in the
-         // switch statement
-@@ -2538,7 +2544,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+     // the non-causal LFM2 and LFM3 decision graphs read the whole prompt in one batch, nothing is kept
+     if (arch == LLM_ARCH_LFM2 && !hparams.causal_attn && hparams.n_layer_decision > 0) {
+         return nullptr;
+@@ -3508,7 +3514,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                             /* unified           */ cparams.kv_unified,
+                             /* filter_attn       */ std::move(filter_attn),
+                             /* filter_recr       */ std::move(filter_recr),
+-                            /* filter_idx        */ std::move(filter_idx));
++                            /* filter_idx        */ std::move(filter_idx),
++                            /* stages            */ kv_stages);
+                     } else {
+                         res = new llama_memory_hybrid(
+                             /* model             */ *this,
+@@ -3528,7 +3535,8 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                              /* offload           */ cparams.offload_kqv,
                              /* unified           */ cparams.kv_unified,
                              /* filter_attn       */ std::move(filter_attn),
@@ -1139,13 +1308,14 @@ index 65a6702..9b78139 100644
                      }
                  } else {
                      llama_kv_cache::layer_filter_cb filter = nullptr;
-@@ -2640,7 +2647,9 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -3624,7 +3632,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                                  nullptr,
                                  filter,
                                  nullptr,
 -                                nullptr);
 +                                nullptr,
 +                                "",
++                                false,
 +                                kv_stages);
                      }
                  }
