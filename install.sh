@@ -88,7 +88,7 @@ fi
 
 # $1: repo, $2: quant, $3: file name prefix. Skips the download if the file is already in MODEL_DIR.
 download_model() {
-    if find "${MODEL_DIR}" \( -name "$3-$2.gguf" -o -name "$3-$2-00001-of-*.gguf" \) 2>/dev/null | grep -q .; then
+    if [[ -n "$(find "${MODEL_DIR}" \( -name "$3-$2.gguf" -o -name "$3-$2-00001-of-*.gguf" \) 2>/dev/null)" ]]; then
         echo "==> $3 $2 already in ${MODEL_DIR}"
     else
         echo "==> downloading $1:$2 into ${MODEL_DIR}"
@@ -104,7 +104,7 @@ else
     download_model "${HF_REPO}" "${QUANT}" "Qwen4-35B-A3B"
     # The model repo only ships BF16/F16/F32 projectors; Q8_0 keeps vision within 24 GB at full context.
     MMPROJ_FILE="${MODEL_DIR}/$(basename "${MMPROJ_URL}")"
-    if ! find "${MODEL_DIR}" -name "$(basename "${MMPROJ_URL}")" -size +1M 2>/dev/null | grep -q .; then
+    if [[ -z "$(find "${MODEL_DIR}" -name "$(basename "${MMPROJ_URL}")" -size +1M 2>/dev/null)" ]]; then
         echo "==> downloading the vision projector into ${MMPROJ_FILE}"
         curl -fL --retry 3 -o "${MMPROJ_FILE}.part" "${MMPROJ_URL}"
         mv "${MMPROJ_FILE}.part" "${MMPROJ_FILE}"
@@ -123,13 +123,15 @@ register_models() {
     mkdir -p "$(dirname "${cfg}")"
     [[ -s "${cfg}" ]] || echo '{"$schema": "https://opencode.ai/config.json"}' > "${cfg}"
 
-    # The Qwen3.8-27B full models of older installs are gone: drop their entries.
-    models='| del(.provider[$prov].models["qwen3.8-27b", "qwen3.8-27b-vision"])'
+    # One entry, the installed model: the server answers only to its own id. Drop the other
+    # variant and the ids of older installs (Qwen3.8-27B full, the separate -vision entry).
+    models='| del(.provider[$prov].models["qwen3.8-27b", "qwen3.8-27b-vision", "qwen4-35b-a3b-vision"])'
     if [[ "${VARIANT}" == "1bit" ]]; then
-        models+=' | .provider[$prov].models["qwen3.8-27b-1bit"] = entry("Qwen 3.8 27b 1-bit"; ["text"])'
+        models+=' | del(.provider[$prov].models["qwen4-35b-a3b"])
+                  | .provider[$prov].models["qwen3.8-27b-1bit"] = entry("Qwen 3.8 27B 1-bit (Sqush)"; ["text"])'
     else
-        models+=' | .provider[$prov].models["qwen4-35b-a3b"] = entry("Qwen 4 35b A3B"; ["text"])
-                  | .provider[$prov].models["qwen4-35b-a3b-vision"] = entry("Qwen 4 35b A3B Visual"; ["text", "image"])'
+        models+=' | del(.provider[$prov].models["qwen3.8-27b-1bit"])
+                  | .provider[$prov].models["qwen4-35b-a3b"] = entry("Qwen 4 35B A3B (Sqush)"; ["text", "image"])'
     fi
     if ! jq --arg prov "${PROVIDER}" --arg provname "${PROVIDER_NAME}" --arg base "${API_BASE}" \
        --argjson ctx "${MODEL_CTX}" --argjson out "${MODEL_OUT}" \
@@ -172,8 +174,7 @@ echo
 if [[ "${VARIANT}" == "1bit" ]]; then
     echo "Done. Start the server with ./serve.sh (opencode model: ${PROVIDER}/qwen3.8-27b-1bit)"
 else
-    echo "Done. Start the server with ./serve.sh (./serve.sh --no-vision for text only)"
-    echo "opencode models: ${PROVIDER}/qwen4-35b-a3b, ${PROVIDER}/qwen4-35b-a3b-vision"
+    echo "Done. Start the server with ./serve.sh (opencode model: ${PROVIDER}/qwen4-35b-a3b)"
 fi
 
 [[ -z "${REGISTER_FAILED:-}" ]] || exit 1
