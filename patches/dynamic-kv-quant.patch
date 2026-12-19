@@ -1,5 +1,5 @@
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 7b9db42..7bb78a5 100644
+index 7b9db42..fe9ba6b 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
 @@ -2455,6 +2455,42 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
@@ -45,6 +45,21 @@ index 7b9db42..7bb78a5 100644
      add_opt(common_arg(
          {"--hellaswag"},
          "compute HellaSwag score over random tasks from datafile supplied with -f",
+@@ -4246,6 +4282,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.speculative.draft.n_ubatch = value;
+         }
+     ).set_spec().set_examples({LLAMA_EXAMPLE_SPECULATIVE, LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}).set_env("LLAMA_ARG_SPEC_DRAFT_N_UBATCH"));
++    add_opt(common_arg(
++        {"--spec-suspend-last-stage"},
++        "free the draft compute buffers and suspend speculative decoding while the KV cache is in its last\n"
++        "dynamic quantization stage (--kv-stages), resume when it goes back to the first one (default: disabled)",
++        [](common_params & params) {
++            params.speculative.suspend_last_stage = true;
++        }
++    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_SUSPEND_LAST_STAGE"));
+     add_opt(common_arg(
+         {"--spec-synth-len"}, "L",
+         "target mean synthetic acceptance length, including the target token (benchmarking only)",
 diff --git a/common/common.cpp b/common/common.cpp
 index 9ea6b51..e3d9e35 100644
 --- a/common/common.cpp
@@ -71,10 +86,20 @@ index 9ea6b51..e3d9e35 100644
  }
  
 diff --git a/common/common.h b/common/common.h
-index e5f4fb2..293d822 100644
+index e5f4fb2..91db242 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -617,6 +617,11 @@ struct common_params {
+@@ -394,6 +394,9 @@ struct common_params_speculative_ngram_cache {
+ struct common_params_speculative {
+     std::vector<enum common_speculative_type> types = { COMMON_SPECULATIVE_TYPE_NONE };
+ 
++    // suspend speculative decoding while the KV cache is in its last dynamic quantization stage
++    bool suspend_last_stage = false;
++
+     double synth_len = -1.0;
+     std::vector<double> synth_rates;
+ 
+@@ -617,6 +620,11 @@ struct common_params {
      ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
      ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
  
@@ -102,7 +127,7 @@ index db54aef..9a174f7 100644
      result.n_outputs_max_per_seq = 1;
  
 diff --git a/include/llama.h b/include/llama.h
-index 9cc17a8..93d1004 100644
+index 9cc17a8..b615c9e 100644
 --- a/include/llama.h
 +++ b/include/llama.h
 @@ -45,6 +45,9 @@
@@ -130,8 +155,27 @@ index 9cc17a8..93d1004 100644
          // Abort callback
          // if it returns true, execution of llama_decode() will be aborted
          // currently works only with CPU execution
+@@ -1134,6 +1145,18 @@ extern "C" {
+     // Returns whether the context is currently using causal attention
+     LLAMA_API bool llama_get_causal_attn(const struct llama_context * ctx);
+ 
++    // Called during llama_decode() after the KV cache switched to another dynamic quantization stage,
++    // before the compute buffers are reserved again
++    typedef void (*llama_kv_stage_callback)(void * data, uint32_t stage, uint32_t n_stages);
++
++    LLAMA_API void llama_set_kv_stage_callback(struct llama_context * ctx, llama_kv_stage_callback callback, void * data);
++
++    // The active dynamic KV quantization stage of the context memory; n_stages is 1 when disabled
++    LLAMA_API uint32_t llama_get_kv_stage(const struct llama_context * ctx, uint32_t * n_stages);
++
++    // Free the compute buffers of the context; they are reserved again by the next llama_decode()
++    LLAMA_API void llama_release_compute(struct llama_context * ctx);
++
+     // Set abort callback
+     LLAMA_API void llama_set_abort_callback(struct llama_context * ctx, ggml_abort_callback abort_callback, void * abort_callback_data);
+ 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 8de28ed..1f32a49 100644
+index 8de28ed..af7d619 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
 @@ -356,6 +356,17 @@ llama_context::llama_context(
@@ -163,21 +207,72 @@ index 8de28ed..1f32a49 100644
              /*.swa_full  =*/ params.swa_full,
              /*.ctx_type  =*/ cparams.ctx_type,
              /*.mem_other =*/ llama_get_memory(cparams.ctx_other),
-@@ -2320,6 +2335,13 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
+@@ -1390,6 +1405,42 @@ void llama_context::set_n_threads(int32_t n_threads, int32_t n_threads_batch) {
+     cparams.n_threads_batch = n_threads_batch;
+ }
+ 
++void llama_context::set_kv_stage_callback(llama_kv_stage_callback callback, void * data) {
++    kv_stage_callback      = callback;
++    kv_stage_callback_data = data;
++}
++
++uint32_t llama_context::get_kv_stage(uint32_t * n_stages) const {
++    if (!memory) {
++        if (n_stages) {
++            *n_stages = 1;
++        }
++        return 0;
++    }
++    return memory->get_kv_stage(n_stages);
++}
++
++void llama_context::release_compute() {
++    synchronize();
++
++    gf_res_prev_active = nullptr;
++    gf_res_reserve->reset();
++    for (auto & res : gf_res_prev) {
++        res->reset();
++    }
++
++    // a new scheduler has no compute buffers until the next reserve
++    sched.reset();
++    sched.reset(ggml_backend_sched_new(
++            backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(),
++            sched_params_cur.max_nodes, sched_params_cur.parallel, sched_params_cur.op_offload));
++
++    ggml_backend_sched_set_copy_callback(sched.get(), sched_copy_experts, this);
++    ggml_backend_sched_set_realloc_callback(sched.get(), sched_graph_realloc, this);
++
++    sched_need_reserve = true;
++}
++
+ void llama_context::set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data) {
+     LLAMA_LOG_DEBUG("%s: call\n", __func__);
+ 
+@@ -2320,6 +2371,21 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
          break;
      }
  
 +    if (memory && memory->check_and_clear_requantized()) {
 +        LLAMA_LOG_INFO("%s: KV cache was requantized, re-reserving compute buffers\n", __func__);
 +
-+        sched_need_reserve = true;
++        if (kv_stage_callback) {
++            uint32_t n_stages = 1;
++            const uint32_t stage = memory->get_kv_stage(&n_stages);
++            kv_stage_callback(kv_stage_callback_data, stage, n_stages);
++        }
++
++        // start from empty compute buffers: the old ones are freed before the new ones are allocated,
++        // and they shrink again when the cache goes back to a higher-precision stage
++        release_compute();
 +        sched_reserve();
 +    }
 +
      // reserve output buffer
      if (output_reserve(n_outputs_all) < n_outputs_all) {
          LLAMA_LOG_ERROR("%s: could not reserve space for batch with %d outputs\n", __func__, n_outputs_all);
-@@ -4474,6 +4496,9 @@ llama_context_params llama_context_default_params() {
+@@ -4474,6 +4540,9 @@ llama_context_params llama_context_default_params() {
          /*.type_v                      =*/ GGML_TYPE_F16,
          /*.moe_cache_size              =*/ 0,
          /*.moe_cache_cpu_share         =*/ 0.0f,
@@ -187,6 +282,53 @@ index 8de28ed..1f32a49 100644
          /*.abort_callback              =*/ nullptr,
          /*.abort_callback_data         =*/ nullptr,
          /*.embeddings                  =*/ false,
+@@ -4695,6 +4764,18 @@ int32_t llama_n_threads_batch(llama_context * ctx) {
+     return ctx->n_threads_batch();
+ }
+ 
++void llama_set_kv_stage_callback(llama_context * ctx, llama_kv_stage_callback callback, void * data) {
++    ctx->set_kv_stage_callback(callback, data);
++}
++
++uint32_t llama_get_kv_stage(const llama_context * ctx, uint32_t * n_stages) {
++    return ctx->get_kv_stage(n_stages);
++}
++
++void llama_release_compute(llama_context * ctx) {
++    ctx->release_compute();
++}
++
+ void llama_set_abort_callback(llama_context * ctx, bool (*abort_callback)(void * data), void * abort_callback_data) {
+     ctx->set_abort_callback(abort_callback, abort_callback_data);
+ }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index e7ababe..76dbdd4 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -121,6 +121,13 @@ struct llama_context {
+ 
+     void set_abort_callback(bool (*abort_callback)(void * data), void * abort_callback_data);
+ 
++    void set_kv_stage_callback(llama_kv_stage_callback callback, void * data);
++
++    uint32_t get_kv_stage(uint32_t * n_stages) const;
++
++    // free the compute buffers, the next decode reserves them again
++    void release_compute();
++
+     void set_embeddings (bool value);
+     void set_embeddings_nextn(bool value, bool masked);
+     void set_embeddings_layer_inp(uint32_t lid, bool enable);
+@@ -450,6 +457,9 @@ private:
+     ggml_abort_callback abort_callback      = nullptr;
+     void *              abort_callback_data = nullptr;
+ 
++    llama_kv_stage_callback kv_stage_callback      = nullptr;
++    void *                  kv_stage_callback_data = nullptr;
++
+     std::vector<std::pair<ggml_backend_t, ggml_backend_set_n_threads_t>> set_n_threads_fns;
+ 
+     // pointers and buffer types used for the compute buffer of each backend
 diff --git a/src/llama-cparams.h b/src/llama-cparams.h
 index d1e7e12..40ddbc1 100644
 --- a/src/llama-cparams.h
@@ -932,7 +1074,7 @@ index 80742ed..c743ab7 100644
          uint32_t cell_count;
          io.read(&cell_count, sizeof(cell_count));
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index acff46e..6a8c970 100644
+index acff46e..3f74371 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -116,7 +116,9 @@ public:
@@ -946,16 +1088,23 @@ index acff46e..6a8c970 100644
  
      ~llama_kv_cache() = default;
  
-@@ -135,6 +137,8 @@ public:
+@@ -135,6 +137,15 @@ public:
  
      bool get_can_shift() const override;
  
 +    bool check_and_clear_requantized() override;
 +
++    uint32_t get_kv_stage(uint32_t * n_stages) const override {
++        if (n_stages) {
++            *n_stages = get_n_stages();
++        }
++        return kv_stage_cur;
++    }
++
      void clear(bool data) override;
  
      bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
-@@ -222,6 +226,16 @@ public:
+@@ -222,6 +233,16 @@ public:
      // return empty vector on failure
      slot_info_vec_t prepare(const std::vector<llama_ubatch> & ubatches);
  
@@ -972,7 +1121,7 @@ index acff46e..6a8c970 100644
      bool update(llama_context * lctx, bool do_shift, const stream_copy_info & sc_info);
  
      // find a slot of kv cells that can hold the ubatch
-@@ -348,6 +362,35 @@ private:
+@@ -348,6 +369,35 @@ private:
  
      std::vector<kv_layer> layers;
  
@@ -1149,7 +1298,7 @@ index ebd082a..d975352 100644
      // seq_id < 0 drops the whole context, as the caches themselves do on a failed restore
      void state_drop(llama_seq_id seq_id);
 diff --git a/src/llama-memory-hybrid.cpp b/src/llama-memory-hybrid.cpp
-index a93e256..34e528e 100644
+index a93e256..01bf198 100644
 --- a/src/llama-memory-hybrid.cpp
 +++ b/src/llama-memory-hybrid.cpp
 @@ -30,7 +30,8 @@ llama_memory_hybrid::llama_memory_hybrid(
@@ -1183,10 +1332,14 @@ index a93e256..34e528e 100644
          if (heads_attn.empty()) {
              LLAMA_LOG_ERROR("%s: failed to prepare attention ubatches\n", __func__);
              return std::make_unique<llama_memory_hybrid_context>(LLAMA_MEMORY_STATUS_FAILED_PREPARE);
-@@ -138,6 +142,10 @@ bool llama_memory_hybrid::get_can_shift() const {
+@@ -138,6 +142,14 @@ bool llama_memory_hybrid::get_can_shift() const {
      return mem_attn->get_can_shift();
  }
  
++uint32_t llama_memory_hybrid::get_kv_stage(uint32_t * n_stages) const {
++    return mem_attn->get_kv_stage(n_stages);
++}
++
 +bool llama_memory_hybrid::check_and_clear_requantized() {
 +    return mem_attn->check_and_clear_requantized();
 +}
@@ -1195,7 +1348,7 @@ index a93e256..34e528e 100644
      mem_attn->clear(data);
      mem_recr->clear(data);
 diff --git a/src/llama-memory-hybrid.h b/src/llama-memory-hybrid.h
-index b4df21f..301f71d 100644
+index b4df21f..5189d4c 100644
 --- a/src/llama-memory-hybrid.h
 +++ b/src/llama-memory-hybrid.h
 @@ -40,7 +40,8 @@ public:
@@ -1208,17 +1361,19 @@ index b4df21f..301f71d 100644
  
      ~llama_memory_hybrid() = default;
  
-@@ -59,6 +60,8 @@ public:
+@@ -59,6 +60,10 @@ public:
  
      bool get_can_shift() const override;
  
 +    bool check_and_clear_requantized() override;
 +
++    uint32_t get_kv_stage(uint32_t * n_stages) const override;
++
      void clear(bool data) override;
  
      bool seq_rm  (llama_seq_id seq_id,                              llama_pos p0, llama_pos p1) override;
 diff --git a/src/llama-memory.h b/src/llama-memory.h
-index 37d01ed..4d086cc 100644
+index 37d01ed..090b214 100644
 --- a/src/llama-memory.h
 +++ b/src/llama-memory.h
 @@ -7,6 +7,7 @@
@@ -1258,7 +1413,7 @@ index 37d01ed..4d086cc 100644
      // use full-size SWA cache
      bool swa_full;
  
-@@ -132,6 +150,12 @@ struct llama_memory_i {
+@@ -132,6 +150,20 @@ struct llama_memory_i {
      // getters
      virtual bool get_can_shift() const = 0;
  
@@ -1266,6 +1421,14 @@ index 37d01ed..4d086cc 100644
 +    // used to re-reserve the compute buffers after the KV cache type changes
 +    virtual bool check_and_clear_requantized() {
 +        return false;
++    }
++
++    // the active dynamic KV quantization stage; n_stages is 1 when disabled
++    virtual uint32_t get_kv_stage(uint32_t * n_stages) const {
++        if (n_stages) {
++            *n_stages = 1;
++        }
++        return 0;
 +    }
 +
      //
@@ -1320,3 +1483,88 @@ index 4de6e71..26f4108 100644
                      }
                  }
              }
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index d6be656..18f441f 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -588,8 +588,11 @@ struct server_slot {
+         return state != SLOT_STATE_IDLE;
+     }
+ 
++    // set while speculative decoding is suspended to free VRAM for the last KV quantization stage
++    const bool * spec_suspended = nullptr;
++
+     bool can_speculate() const {
+-        return !!spec;
++        return !!spec && !(spec_suspended && *spec_suspended);
+     }
+ 
+     // at temp 0 both p and q are point masses, so rejection is the same as sample-and-match
+@@ -955,7 +958,7 @@ static int process_mtmd_chunk(const server_slot & slot, mtmd::batch_ptr & mbatch
+                 struct cb_data_t {
+                     common_speculative * spec;
+                     llama_context * ctx;
+-                } cb_data = { slot.spec, slot.ctx_tgt };
++                } cb_data = { slot.can_speculate() ? slot.spec : nullptr, slot.ctx_tgt };
+ 
+                 static auto cb = [](const mtmd_helper_embd_batch * b, void * user_data) {
+                     const auto * data = static_cast<cb_data_t *>(user_data);
+@@ -1126,6 +1129,26 @@ private:
+ 
+     common_speculative_ptr spec;
+ 
++    // speculative decoding is suspended while the target KV cache is in its last quantization stage:
++    // the draft compute buffers are freed so that the target compute buffers fit at the full context
++    bool spec_suspended = false;
++    bool spec_suspend_enabled = false;
++
++    static void on_kv_stage(void * data, uint32_t stage, uint32_t n_stages) {
++        auto * self = static_cast<server_context_impl *>(data);
++        if (!self->spec_suspend_enabled || !self->spec || self->ctx_dft == nullptr || n_stages < 2) {
++            return;
++        }
++        if (stage + 1 == n_stages && !self->spec_suspended) {
++            llama_release_compute(self->ctx_dft);
++            self->spec_suspended = true;
++            SRV_INF("%s", "KV cache reached its last quantization stage, speculative decoding suspended\n");
++        } else if (stage == 0 && self->spec_suspended) {
++            self->spec_suspended = false;
++            SRV_INF("%s", "KV cache back to its first quantization stage, speculative decoding resumed\n");
++        }
++    }
++
+     bool add_bos_token = true;
+ 
+     int32_t n_ctx; // total context for all clients / slots
+@@ -1544,6 +1567,14 @@ private:
+             ctx_dft_seq_rm_type = common_context_can_seq_rm(ctx_dft);
+         }
+ 
++        if (spec && ctx_dft) {
++            spec_suspend_enabled = params_base.speculative.suspend_last_stage;
++            if (spec_suspend_enabled) {
++                llama_set_kv_stage_callback(ctx_tgt, on_kv_stage, this);
++                SRV_INF("%s", "speculative decoding will be suspended at the last KV quantization stage\n");
++            }
++        }
++
+         if (spec) {
+             SRV_TRC("%s", "speculative decoding context initialized\n");
+         } else {
+@@ -1565,6 +1596,7 @@ private:
+             slot.ctx_dft = ctx_dft;
+             slot.mem.init(ctx_tgt, ctx_dft);
+             slot.spec    = spec.get();
++            slot.spec_suspended = &spec_suspended;
+             slot.n_ctx   = n_ctx_slot();
+ 
+             slot.mctx                   = mctx;
+@@ -4731,7 +4763,7 @@ private:
+         // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
+         //       for now, always re-evaluate for simplicity
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+-        if (spec) {
++        if (spec && !spec_suspended) {
+             bool ok = true;
+             queue_tasks.yield_to_queue([&]() {
+                 ok = common_speculative_process(spec.get(), batch.view);

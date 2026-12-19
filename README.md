@@ -1,8 +1,10 @@
 # Sqush
 
+<img alt="Sqush: Qwen4-35B-A3B at 262k context, 178 tok/s, 23.2 GB peak VRAM, image input" src="docs/img/hero.svg">
+
 Runs Qwen4-35B-A3B (MoE, UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the
-full 262k context, with image input, exposed as an OpenAI-compatible API for opencode. It uses a
-patched llama.cpp with **dynamic KV cache quantization**. GPUs with ~8 GB get Qwen3.8-27B in
+full 262k context, with image input and MTP speculative decoding, exposed as an OpenAI-compatible
+API for opencode. It uses a patched llama.cpp with **dynamic KV cache quantization**. GPUs with ~8 GB get Qwen3.8-27B in
 1-bit (UD-IQ1_S) instead, see [1-bit mode](#1-bit-mode-qwen38-27b).
 
 ## Requirements
@@ -62,21 +64,26 @@ Do not set up remote access (remote/) unless I ask, and do not change the files 
 ## Run
 
 ```bash
-./serve.sh            # Qwen4-35B-A3B, text only
-./serve.sh --vision   # + image input (~23 GB VRAM, same 262k context; close other GPU apps)
+./serve.sh            # Qwen4-35B-A3B with image input and MTP (~23.2 GB VRAM peak; close other GPU apps)
+./serve.sh --no-vision  # text only (~0.7 GB less VRAM)
 ./serve.sh --1bit     # Qwen3.8-27B 1-bit, laptop mode (the default after VARIANT=1bit ./install.sh)
-./serve.sh --kv-static  # plain q4_0 KV cache instead of dynamic quantization
+./serve.sh --kv-static  # plain q4_0 KV cache instead of dynamic quantization (no MTP)
 KV_TYPE=q8_0 CTX=131072 ./serve.sh --kv-static  # another static KV type
 ```
 
 API: `http://127.0.0.1:8080/v1` by default.
-In opencode the models are `sqush/qwen4-35b-a3b` and `sqush/qwen4-35b-a3b-vision` (needs
-`--vision`), or `sqush/qwen3.8-27b-1bit` after a 1-bit install; `opencode.json` is an example of
+In opencode the models are `sqush/qwen4-35b-a3b` and `sqush/qwen4-35b-a3b-vision` (both served
+by the default server, only the first with `--no-vision`), or `sqush/qwen3.8-27b-1bit` after a 1-bit install; `opencode.json` is an example of
 the provider block `install.sh` writes.
 All tuning knobs (context, ports, stages, cache sizes) are env vars listed at the top of `serve.sh`;
 the environment overrides `config.env`.
 
 ## Dynamic KV cache quantization
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/stages-dark.svg">
+  <img alt="KV cache stages in one chat: f16 up to ~70k tokens, q8_0 up to ~135k, q4_0 up to 262k; MTP on until ~135k" src="docs/img/stages-light.svg">
+</picture>
 
 The KV memory is sized for q4_0 at the full context. The cache starts at full precision and is
 converted to a smaller type when it runs out of room:
@@ -101,25 +108,34 @@ converted to a smaller type when it runs out of room:
 downloaded by hand anywhere under `models/`, it uses them as they are. The engram table
 (`per_layer_token_embd`, ~11.5 GB) stays off the GPU and is read lazily
 (`--lazy-mode on -ot per_layer_token_embd=CPU`), so the model fits in 24 GB at the full 262k
-context with the dynamic KV quantization. Peak VRAM is ~23.8 GB, the same as a static q4_0 cache.
+context with the dynamic KV quantization, vision and MTP. Peak VRAM is ~23.2 GB.
 
-Measured on an RTX 3090:
+MTP (the model's multi-token prediction head, `SPEC_TYPE=draft-mtp`) drafts 2 tokens per step. It
+runs in the f16 and q8_0 stages, up to ~135k tokens at 262k context. When the cache converts to
+q4_0, the server frees the draft compute buffers and suspends MTP, so the q4_0 compute buffers fit;
+MTP comes back when the cache returns to f16 (new session). The draft runs with a 32-token ubatch
+(`SPEC_UBATCH`) to save ~370 MB, at the cost of ~15% prompt speed while MTP is on.
 
-| Prompt | KV stage | Prompt tok/s | Gen tok/s | Recall of a code at the start |
-|--------|----------|--------------|-----------|-------------------------------|
-| 16k    | f16      | ~3300        | ~84       | yes |
-| 103k   | q8_0     | ~3000        | ~48       | yes |
-| 206k   | q4_0     | ~2700        | ~36       | yes |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
+  <img alt="Generation speed: 178 vs 120 tok/s at 2k, 119 vs 68 at 100k, 47 vs 47 at 187k" src="docs/img/speed-light.svg">
+</picture>
 
-- No MTP by default: the draft head needs ~1.1 GB more VRAM, so it fits only at half context
-  (`CTX=131072 SPEC_TYPE=draft-mtp`). There it gives ~+17% on long answers.
+Measured on an RTX 3090, default server (vision + MTP), 600-token code answer:
+
+| Prompt | KV stage | MTP | Prompt tok/s | Gen tok/s | Gen tok/s without MTP |
+|--------|----------|-----|--------------|-----------|-----------------------|
+| 2k     | f16      | on  | ~2500        | ~178      | ~120 |
+| 100k   | q8_0     | on  | ~2850        | ~118      | ~68  |
+| 187k   | q4_0     | suspended | ~2750  | ~47       | ~47  |
+| 250k + image | q4_0 | suspended | -    | ~38       | -    |
+
+The image at the start of the 250k prompt is recalled (`bench/vision_needle.py`).
+
 - The indexer cache of the sparse attention layers (QSA, it picks the blocks each token attends
   to) stays at q4_0 for the whole session. Only the attention KV goes through the stages.
-- Vision: `./serve.sh --vision` adds the Q8_0 projector (0.6 GB), with images capped at 1024 tokens
-  (`IMAGE_MAX_TOKENS`). It keeps the full 262k context with no other trade-off: ~0.4 GB more VRAM
-  at rest, and ~22.8 GB at peak with a 202k-token prompt plus an image (q4_0 stage). An image
-  takes ~0.3 s to encode. `bench/vision_needle.py` passes short and at 202k tokens (through both
-  conversions, ~3060 prompt tok/s, ~44 gen tok/s).
+- Vision: the Q8_0 projector (0.6 GB), with images capped at 1024 tokens (`IMAGE_MAX_TOKENS`).
+  An image takes ~0.3 s to encode. `--no-vision` leaves it out.
 
 ## 1-bit mode (Qwen3.8-27B)
 
@@ -141,7 +157,7 @@ Measured on an RTX 3090 (the server uses ~7.7 GB at rest, ~8.4 GB at peak):
 
 | Patch | Change |
 |-------|--------|
-| `dynamic-kv-quant.patch` | the dynamic KV cache quantization above |
+| `dynamic-kv-quant.patch` | the dynamic KV cache quantization above, and the MTP suspension in its last stage (`--spec-suspend-last-stage`) |
 | `grammar-repetition-limit.patch` | raises the grammar repetition limit from 2000 to 8192, so grammars with larger repetition counts are accepted |
 
 To change them: edit the sources in `llama.cpp/`, then
@@ -165,6 +181,7 @@ Run against a live server; the port comes from `config.env` (`BENCH_HOST` overri
 |--------|----------------|
 | `bench/kv_stage_test.py` | prefill/decode speed over a long prompt |
 | `bench/needle_test.py` | recall of a key at the start of a long prompt (`--reps 560` ≈ 200k tokens) |
-| `bench/vision_needle.py` | recall of an image at the start of a long prompt (needs `--vision`, Pillow) |
+| `bench/vision_needle.py` | recall of an image at the start of a long prompt (needs vision, Pillow) |
 | `bench/subagent_test.py` | main agent → subagent → main agent: f16 restore + RAM prompt cache |
 | `bench/kv_quality.py` | how far the predictions drift from an f16 KV cache (KL divergence), per server configuration |
+| `bench/plots.py` | renders the README images in `docs/img/` from the numbers in the script (needs matplotlib and the Lato font) |
