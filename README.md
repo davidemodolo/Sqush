@@ -1,9 +1,6 @@
 # Sqush
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
-  <img alt="Sqush: Qwen4-35B-A3B at 262k context, 178 tok/s, 23.2 GB peak VRAM, image input" src="docs/img/hero-light.svg">
-</picture>
+<img alt="Sqush: Qwen4-35B-A3B at 262k context, 178 tok/s, 23.2 GB peak VRAM, image input" src="docs/img/hero.svg">
 
 Runs Qwen4-35B-A3B (MoE, UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the
 full 262k context, with image input and MTP speculative decoding, exposed as an OpenAI-compatible
@@ -83,6 +80,11 @@ the environment overrides `config.env`.
 
 ## Dynamic KV cache quantization
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/stages-dark.svg">
+  <img alt="KV cache stages in one chat: f16 up to ~70k tokens, q8_0 up to ~135k, q4_0 up to 262k; MTP on until ~135k" src="docs/img/stages-light.svg">
+</picture>
+
 The KV memory is sized for q4_0 at the full context. The cache starts at full precision and is
 converted to a smaller type when it runs out of room:
 
@@ -117,11 +119,6 @@ MTP comes back when the cache returns to f16 (new session). The draft runs with 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/decode-dark.svg">
   <img alt="Generation speed: 178 vs 120 tok/s at 2k, 119 vs 68 at 100k, 47 vs 47 at 187k" src="docs/img/decode-light.svg">
-</picture>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/vram-dark.svg">
-  <img alt="VRAM at the peak: weights 18.8 GB, KV cache 2.0 GB, compute 1.0 GB, vision 0.7 GB, CUDA runtime 0.7 GB, free 0.8 GB" src="docs/img/vram-light.svg">
 </picture>
 
 Measured on an RTX 3090, default server (vision + MTP), 600-token code answer:
@@ -187,4 +184,4 @@ Run against a live server; the port comes from `config.env` (`BENCH_HOST` overri
 | `bench/vision_needle.py` | recall of an image at the start of a long prompt (needs vision, Pillow) |
 | `bench/subagent_test.py` | main agent → subagent → main agent: f16 restore + RAM prompt cache |
 | `bench/kv_quality.py` | how far the predictions drift from an f16 KV cache (KL divergence), per server configuration |
-| `bench/plots.py` | renders the README images in `docs/img/` from the numbers in the script (needs matplotlib) |
+| `bench/plots.py` | renders the README images in `docs/img/` from the numbers in the script (needs matplotlib and the Lato font) |
