@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck -x -S warning serve.sh install.sh build.sh remote/*.sh tests/*.sh
+      - name: ruff
+        run: pipx run ruff check bench tests --select E9,F
+
+  scripts:
+    # serve.sh and install.sh against fake models, tools and llama-server: every mode, the
+    # 1-bit (~8 GB) pipeline and the opencode registration.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/test_serve.sh
+      - run: tests/test_install.sh
+
+  llama-server:
+    # The patches apply on the pinned llama.cpp, a CPU-only build knows the patched options and a
+    # toy model goes through the KV stages and the model id check.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y --no-install-recommends ninja-build ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ hashFiles('build.sh', 'patches/*.patch') }}
+          restore-keys: ccache-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/sqush
+          key: tiny-model-stories15M-q4_0
+      - name: apply the patches and build llama-server (CPU)
+        env:
+          SRC: ${{ runner.temp }}/llama.cpp
+          BUILD: "1"
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: tests/check_patches.sh
+      - name: tiny model test
+        env:
+          LLAMA_SERVER: ${{ runner.temp }}/llama.cpp/build-cpu/bin/llama-server
+        run: tests/tiny_server_test.sh

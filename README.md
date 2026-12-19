@@ -2,10 +2,19 @@
 
 <img alt="Sqush: Qwen4-35B-A3B at 262k context, 178 tok/s, 23.2 GB peak VRAM, image input" src="docs/img/hero.svg">
 
-Runs Qwen4-35B-A3B (MoE, UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the
-full 262k context, with image input and MTP speculative decoding, exposed as an OpenAI-compatible
-API for opencode. It uses a patched llama.cpp with **dynamic KV cache quantization**. GPUs with ~8 GB get Qwen3.8-27B in
-1-bit (UD-IQ1_S) instead, see [1-bit mode](#1-bit-mode-qwen38-27b).
+[![CI](https://github.com/davidemodolo/Sqush/actions/workflows/ci.yml/badge.svg)](https://github.com/davidemodolo/Sqush/actions/workflows/ci.yml)
+
+Sqush runs Qwen4-35B-A3B, a 35B mixture-of-experts model, on a single 24 GB consumer GPU at its
+full 262k context, with image input and MTP speculative decoding. It is a patched llama.cpp server
+with an OpenAI-compatible API, set up for [opencode](https://opencode.ai) and usable from any
+OpenAI client. Tested on an RTX 3090.
+
+- **The full context in 24 GB**: the KV cache starts at f16 and is quantized to q8_0, then q4_0,
+  as the chat grows ([dynamic KV cache quantization](#dynamic-kv-cache-quantization)).
+- **Fast**: ~178 tok/s on short prompts, ~119 tok/s at 100k, with the model's own MTP head.
+- **Images**: the vision projector is on by default.
+- **One command to install**: model download, build for the local GPU, opencode registration.
+- **~8 GB GPUs**: Qwen3.8-27B in 1-bit with a 96k context, see [1-bit mode](#1-bit-mode-qwen38-27b).
 
 ## Requirements
 
@@ -32,9 +41,10 @@ model directory, port, opencode config) and saves the server settings in `config
 variable in the environment to skip its question, e.g. `VARIANT=1bit ./install.sh` for ~8 GB VRAM
 laptops. Non-interactive runs take the suggestions. Re-run it anytime to update.
 
-Upgrading from the Qwen3.8-27B full variant: run `./install.sh` again. It switches to Qwen4 and
-removes the `qwen3.8-27b` and `qwen3.8-27b-vision` entries from the opencode config; the old model
-files in `models/` can be deleted by hand.
+Upgrading: `git pull` and run `./install.sh` again. It rebuilds llama-server with the new patches
+and leaves one opencode entry for the installed model, removing the old ones (`qwen3.8-27b`,
+`qwen3.8-27b-vision`, `qwen4-35b-a3b-vision`). Model files no longer used can be deleted by hand
+from `models/`.
 
 ### Setup with a coding agent
 
@@ -72,9 +82,10 @@ KV_TYPE=q8_0 CTX=131072 ./serve.sh --kv-static  # another static KV type
 ```
 
 API: `http://127.0.0.1:8080/v1` by default.
-In opencode the models are `sqush/qwen4-35b-a3b` and `sqush/qwen4-35b-a3b-vision` (both served
-by the default server, only the first with `--no-vision`), or `sqush/qwen3.8-27b-1bit` after a 1-bit install; `opencode.json` is an example of
-the provider block `install.sh` writes.
+In opencode the model is `sqush/qwen4-35b-a3b`, or `sqush/qwen3.8-27b-1bit` after a 1-bit install;
+`opencode.json` is an example of the provider block `install.sh` writes. The server answers only to
+the model it serves: a request for another model id gets a 400 error that names the served one, and
+with `--no-vision` a request with an image gets an error.
 All tuning knobs (context, ports, stages, cache sizes) are env vars listed at the top of `serve.sh`;
 the environment overrides `config.env`.
 
@@ -157,7 +168,7 @@ Measured on an RTX 3090 (the server uses ~7.7 GB at rest, ~8.4 GB at peak):
 
 | Patch | Change |
 |-------|--------|
-| `dynamic-kv-quant.patch` | the dynamic KV cache quantization above, and the MTP suspension in its last stage (`--spec-suspend-last-stage`) |
+| `dynamic-kv-quant.patch` | the dynamic KV cache quantization above, the MTP suspension in its last stage (`--spec-suspend-last-stage`) and `--strict-model` (reject requests for another model id) |
 | `grammar-repetition-limit.patch` | raises the grammar repetition limit from 2000 to 8192, so grammars with larger repetition counts are accepted |
 
 To change them: edit the sources in `llama.cpp/`, then
@@ -172,6 +183,26 @@ git -C llama.cpp diff -- src/llama-grammar.cpp > patches/grammar-repetition-limi
 
 The setup above serves the model on this machine only. To run it as a headless server reachable
 from other devices over Tailscale, see [remote/README.md](remote/README.md).
+
+## Tests
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every push and pull request,
+without a GPU or the real models:
+
+| Test | What it checks |
+|------|----------------|
+| `tests/test_serve.sh` | the llama-server command `serve.sh` builds for every mode (default, `--no-vision`, `--kv-static`, `--1bit` and its VRAM check), with fake models |
+| `tests/test_install.sh` | `install.sh` non-interactive: `config.env` and the opencode entries, switching between variants |
+| `tests/check_patches.sh` | the patches apply on the pinned llama.cpp; with `BUILD=1` a CPU-only build knows the patched options |
+| `tests/tiny_server_test.sh` | a CPU llama-server with a 19 MB toy model goes through f16 → q8_0 → q4_0 → f16 and rejects other model ids |
+
+On a machine with the GPU and the models, before a release:
+
+```bash
+tests/gpu_smoke.sh               # starts ./serve.sh on port 18080: model id, answer, image, wrong id
+tests/gpu_smoke.sh --1bit        # same for the ~8 GB pipeline (also --no-vision, --kv-static)
+LONG=1 tests/gpu_smoke.sh        # plus a ~200k-token prompt: KV stages, MTP suspension, recall
+```
 
 ## Benchmarks
 

@@ -17,7 +17,7 @@ set -euo pipefail
 #   ONEBIT_HF_REPO=unsloth/Qwen3.8-27B-GGUF  ONEBIT_QUANT=UD-IQ1_S  ONEBIT_CTX=98304
 #   KV_STAGES=f16,q8_0,q4_0  KV_MARGIN=4096  KV_TYPE=q4_0  CACHE_RAM=16384 (MiB, 4096 in 1-bit mode)
 #   BATCH="-b 2048 -ub 512" ("-b 512 -ub 128" in 1-bit mode)
-#   ALIAS=<model id>  LLAMA_SERVER=<path>  LV=<log verbosity>
+#   ALIAS=<model id, the only one the API accepts>  LLAMA_SERVER=<path>  LV=<log verbosity>
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -72,11 +72,12 @@ if [[ ! -x "${LLAMA_SERVER}" ]]; then
 fi
 
 export LLAMA_CACHE="${MODEL_DIR}"
-export LD_LIBRARY_PATH="$(dirname "${LLAMA_SERVER}"):${LD_LIBRARY_PATH:-}"
+LD_LIBRARY_PATH="$(dirname "${LLAMA_SERVER}"):${LD_LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH
 mkdir -p "${MODEL_DIR}"
 
 free_vram_mib() {
-    nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1
+    nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1 || true
 }
 
 # $1: free VRAM needed in MiB, $2: what for.
@@ -106,7 +107,7 @@ if [[ "${ONEBIT}" -eq 1 ]]; then
     echo "==> 1-bit mode: ${MODEL_NAME} ${QUANT}, ctx=${CTX}, no MTP"
     # Measured: model 5497 MiB + recurrent state 150 MiB + ~22.3 KiB per token (q4_0 KV + compute).
     NEED_MIB="$(awk "BEGIN{printf \"%.0f\", 5497 + 150 + (${CTX} * 22.3 / 1024)}")"
-    TOTAL_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1)"
+    TOTAL_MIB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 || true)"
     if [[ -n "${TOTAL_MIB}" ]] && [[ "${TOTAL_MIB}" -lt "${NEED_MIB}" ]]; then
         echo "!! the GPU has ${TOTAL_MIB} MiB of VRAM but ctx ${CTX} needs ~${NEED_MIB} MiB" >&2
         echo "!! lower it, e.g. ONEBIT_CTX=65536 ./serve.sh --1bit" >&2
@@ -131,8 +132,7 @@ else
     # The engram table (per_layer_token_embd, ~11.5 GB) is read lazily from RAM/SSD instead of VRAM.
     EXTRA_ARGS=(--lazy-mode on -ot per_layer_token_embd=CPU)
     if [[ "${VISION}" -eq 1 ]]; then
-        # Both opencode model ids work with the vision server.
-        ALIAS="${ALIAS:-qwen4-35b-a3b-vision,qwen4-35b-a3b}"
+        ALIAS="${ALIAS:-qwen4-35b-a3b}"
         IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-1024}"
         # Prefer the projector next to the model, then the one install.sh puts in MODEL_DIR.
         MMPROJ=""
@@ -152,7 +152,7 @@ else
         warn_free_vram 23700 "vision with MTP at full context peaks at ~23.2 GB"
     else
         ALIAS="${ALIAS:-qwen4-35b-a3b}"
-        echo "==> text-only mode, the '-vision' model in opencode needs ./serve.sh without --no-vision"
+        echo "==> text-only mode: requests with images get an error"
     fi
 fi
 
@@ -187,6 +187,7 @@ echo "==> API: http://${HOST}:${PORT}/v1 (model id: ${ALIAS})"
 exec "${LLAMA_SERVER}" \
     "${MODEL_ARGS[@]}" \
     --alias "${ALIAS}" \
+    --strict-model \
     --host "${HOST}" \
     --port "${PORT}" \
     -c "${CTX}" \

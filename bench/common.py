@@ -32,7 +32,7 @@ def filler(reps):
 def chat(host, model, messages, max_tokens=24, cache_prompt=False):
     """Send a chat completion; returns (answer, response json, wall time in seconds)."""
     body = json.dumps({
-        "model": model,
+        **({"model": model} if model else {}),
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": 0,

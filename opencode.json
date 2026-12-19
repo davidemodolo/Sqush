@@ -9,24 +9,7 @@
       },
       "models": {
         "qwen4-35b-a3b": {
-          "name": "Qwen 4 35b A3B",
-          "reasoning": true,
-          "tools": true,
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 262144,
-            "output": 65536
-          }
-        },
-        "qwen4-35b-a3b-vision": {
-          "name": "Qwen 4 35b A3B Visual",
+          "name": "Qwen 4 35B A3B (Sqush)",
           "reasoning": true,
           "tools": true,
           "modalities": {
@@ -41,23 +24,6 @@
           "limit": {
             "context": 262144,
             "output": 65536
-          }
-        },
-        "qwen3.8-27b-1bit": {
-          "name": "Qwen 3.8 27b 1-bit",
-          "reasoning": true,
-          "tools": true,
-          "modalities": {
-            "input": [
-              "text"
-            ],
-            "output": [
-              "text"
-            ]
-          },
-          "limit": {
-            "context": 98304,
-            "output": 16384
           }
         }
       }

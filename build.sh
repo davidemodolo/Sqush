@@ -77,6 +77,20 @@ if [[ "${HEAD_COMMIT}" != "${LLAMA_COMMIT}" ]]; then
     exit 1
 fi
 
+# The tree hash after the last build: when the tree still matches it but the patches changed
+# (an update of this repo), start again from the clean commit instead of failing.
+STAMP="${SRC_DIR}/.git/sqush-patched-tree"
+tree_hash() { git -C "${SRC_DIR}" diff | sha256sum | cut -d' ' -f1; }
+if [[ -f "${STAMP}" ]] && [[ "$(cat "${STAMP}")" == "$(tree_hash)" ]]; then
+    for patch in "${PATCH_DIR}"/*.patch; do
+        if ! git -C "${SRC_DIR}" apply --reverse --check "${patch}" >/dev/null 2>&1; then
+            echo "==> the patches changed since the last build, resetting ${SRC_DIR} to ${LLAMA_COMMIT:0:7}"
+            git -C "${SRC_DIR}" checkout -q -- .
+            break
+        fi
+    done
+fi
+
 for patch in "${PATCH_DIR}"/*.patch; do
     name="$(basename "${patch}")"
     if git -C "${SRC_DIR}" apply --reverse --check "${patch}" >/dev/null 2>&1; then
@@ -90,6 +104,8 @@ for patch in "${PATCH_DIR}"/*.patch; do
         exit 1
     fi
 done
+
+tree_hash > "${STAMP}"
 
 # A shallow clone has no build number, so the web UI assets would be fetched for "b1".
 if [[ -z "${HF_UI_VERSION:-}" ]]; then
