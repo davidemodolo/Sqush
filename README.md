@@ -117,8 +117,8 @@ MTP comes back when the cache returns to f16 (new session). The draft runs with 
 (`SPEC_UBATCH`) to save ~370 MB, at the cost of ~15% prompt speed while MTP is on.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/decode-dark.svg">
-  <img alt="Generation speed: 178 vs 120 tok/s at 2k, 119 vs 68 at 100k, 47 vs 47 at 187k" src="docs/img/decode-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/speed-dark.svg">
+  <img alt="Generation speed: 178 vs 120 tok/s at 2k, 119 vs 68 at 100k, 47 vs 47 at 187k" src="docs/img/speed-light.svg">
 </picture>
 
 Measured on an RTX 3090, default server (vision + MTP), 600-token code answer:

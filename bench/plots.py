@@ -157,7 +157,7 @@ def decode(mode):
         pill(fig, ax, 1120, y - 15, label, t["pill"] if mtp > base else t["track"],
              t["fg"] if mtp > base else t["fg2"], size=15, h=32)
         y -= row
-    save(fig, f"decode-{mode}")
+    save(fig, f"speed-{mode}")
 
 
 def stages(mode):
