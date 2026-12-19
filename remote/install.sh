@@ -5,7 +5,7 @@ set -euo pipefail
 # doorbell, Wake-on-LAN and firewall rules that expose the API ports on Tailscale only.
 # Asks for each setting with a detected suggestion; set it in the environment to skip the question.
 #
-#   RUN_USER=qwen  SERVE_ARGS=--vision  OPENCODE_BIN=<path>  OPENCODE_PORT=4096
+#   RUN_USER=qwen  SERVE_ARGS=   OPENCODE_BIN=<path>  OPENCODE_PORT=4096
 #   DOORBELL_PORT=45678  WOL_IFACE=<default route interface>  TS_IFACE=tailscale0
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -37,7 +37,7 @@ SUGGESTED_OPENCODE="${INVOKING_HOME}/.opencode/bin/opencode"
 [[ -x "${SUGGESTED_OPENCODE}" ]] || SUGGESTED_OPENCODE="$(command -v opencode || true)"
 
 ask RUN_USER "Service user" "qwen"
-SUGGESTED_SERVE_ARGS="--vision"
+SUGGESTED_SERVE_ARGS=""
 [[ "$(config_get VARIANT qwen4)" != "1bit" ]] || SUGGESTED_SERVE_ARGS="--1bit"
 ask SERVE_ARGS "serve.sh arguments" "${SUGGESTED_SERVE_ARGS}"
 ask OPENCODE_BIN "opencode binary" "${SUGGESTED_OPENCODE}"

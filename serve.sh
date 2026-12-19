@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: ./serve.sh [--vision] [--1bit] [--kv-static]
-#   (default)    Qwen4-35B-A3B (MoE), text only, full 262k context, dynamic KV quantization
-#                (f16 -> q8_0 -> q4_0); the engram table stays in RAM/SSD
-#   --vision     adds the image projector (~23 GB VRAM, same context)
+# Usage: ./serve.sh [--no-vision] [--1bit] [--kv-static]
+#   (default)    Qwen4-35B-A3B (MoE) with image input and MTP, full 262k context, dynamic KV
+#                quantization (f16 -> q8_0 -> q4_0); MTP is suspended in the q4_0 stage to fit;
+#                the engram table stays in RAM/SSD
+#   --no-vision  text only, without the image projector (~0.7 GB less VRAM)
 #   --1bit       Qwen3.8-27B UD-IQ1_S for ~8 GB VRAM: ~96k context, no MTP, no vision
 #                (default after a 1-bit install)
-#   --kv-static  one KV type for the whole context (KV_TYPE, default q4_0)
+#   --kv-static  one KV type for the whole context (KV_TYPE, default q4_0), no MTP
 #
 # Settings come from the environment, then config.env (written by install.sh), then the defaults:
 #   HOST=127.0.0.1  PORT=8080  MODEL_DIR=./models  VARIANT=qwen4|1bit
 #   HF_REPO=unsloth/Qwen4-35B-A3B-GGUF  QUANT=UD-IQ4_XS  CTX=262144  IMAGE_MAX_TOKENS=1024
-#   SPEC_TYPE=none (draft-mtp fits only with CTX=131072)  N_MAX=2
+#   SPEC_TYPE=draft-mtp (none with --kv-static)  N_MAX=2  SPEC_UBATCH=32 (draft ubatch, saves VRAM)
 #   ONEBIT_HF_REPO=unsloth/Qwen3.8-27B-GGUF  ONEBIT_QUANT=UD-IQ1_S  ONEBIT_CTX=98304
 #   KV_STAGES=f16,q8_0,q4_0  KV_MARGIN=4096  KV_TYPE=q4_0  CACHE_RAM=16384 (MiB, 4096 in 1-bit mode)
 #   BATCH="-b 2048 -ub 512" ("-b 512 -ub 128" in 1-bit mode)
@@ -38,27 +39,26 @@ case "${VARIANT:-qwen4}" in
     *) echo "!! VARIANT must be qwen4 or 1bit" >&2; exit 1 ;;
 esac
 
-VISION=0
+VISION=1
 ONEBIT=0
 [[ "${VARIANT:-}" != "1bit" ]] || ONEBIT=1
 DYNAMIC=1
 for arg in "$@"; do
     case "${arg}" in
-        --vision) VISION=1 ;;
+        --no-vision) VISION=0 ;;
+        --vision) ;; # the default, kept for old configs
         --1bit) ONEBIT=1 ;;
         --kv-static) DYNAMIC=0 ;;
-        *) echo "unknown argument: ${arg} (usage: ./serve.sh [--vision] [--1bit] [--kv-static])" >&2; exit 1 ;;
+        *) echo "unknown argument: ${arg} (usage: ./serve.sh [--no-vision] [--1bit] [--kv-static])" >&2; exit 1 ;;
     esac
 done
-if [[ "${VISION}" -eq 1 ]] && [[ "${ONEBIT}" -eq 1 ]]; then
-    echo "!! --vision does not work with --1bit" >&2
-    exit 1
-fi
+[[ "${ONEBIT}" -eq 0 ]] || VISION=0
 
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8080}"
 MODEL_DIR="${MODEL_DIR:-${SCRIPT_DIR}/models}"
 N_MAX="${N_MAX:-2}"
+SPEC_UBATCH="${SPEC_UBATCH:-32}"
 KV_STAGES="${KV_STAGES:-f16,q8_0,q4_0}"
 KV_MARGIN="${KV_MARGIN:-4096}"
 KV_TYPE="${KV_TYPE:-q4_0}"
@@ -88,6 +88,10 @@ warn_free_vram() {
     fi
 }
 
+find_local_model() {
+    find "${MODEL_DIR}" \( -name "${MODEL_NAME}-${QUANT}.gguf" -o -name "${MODEL_NAME}-${QUANT}-00001-of-*.gguf" \) 2>/dev/null | head -1
+}
+
 MMPROJ_ARGS=(--no-mmproj)
 EXTRA_ARGS=()
 if [[ "${ONEBIT}" -eq 1 ]]; then
@@ -114,35 +118,49 @@ else
     HF_REPO="${HF_REPO:-unsloth/Qwen4-35B-A3B-GGUF}"
     QUANT="${QUANT:-UD-IQ4_XS}"
     CTX="${CTX:-262144}"
-    # MTP needs ~1.1 GB more VRAM: it does not fit at the full context.
-    SPEC_TYPE="${SPEC_TYPE:-none}"
+    # With dynamic KV, MTP is suspended in the last stage to free its compute buffers; a static
+    # q4_0 cache has no room for it at the full context.
+    if [[ "${DYNAMIC}" -eq 1 ]]; then
+        SPEC_TYPE="${SPEC_TYPE:-draft-mtp}"
+    else
+        SPEC_TYPE="${SPEC_TYPE:-none}"
+    fi
     # A larger ubatch is ~40% faster on the prompt for this MoE model.
     BATCH="${BATCH:--b 2048 -ub 512}"
     CACHE_RAM="${CACHE_RAM:-16384}"
     # The engram table (per_layer_token_embd, ~11.5 GB) is read lazily from RAM/SSD instead of VRAM.
     EXTRA_ARGS=(--lazy-mode on -ot per_layer_token_embd=CPU)
     if [[ "${VISION}" -eq 1 ]]; then
-        ALIAS="${ALIAS:-qwen4-35b-a3b-vision}"
+        # Both opencode model ids work with the vision server.
+        ALIAS="${ALIAS:-qwen4-35b-a3b-vision,qwen4-35b-a3b}"
         IMAGE_MAX_TOKENS="${IMAGE_MAX_TOKENS:-1024}"
-        MMPROJ="$(find "${MODEL_DIR}" -name "mmproj-${MODEL_NAME}-Q8_0.gguf" -print -quit 2>/dev/null || true)"
-        [[ -n "${MMPROJ}" ]] || MMPROJ="$(find "${MODEL_DIR}" -name "mmproj-${MODEL_NAME}*.gguf" -print -quit 2>/dev/null || true)"
+        # Prefer the projector next to the model, then the one install.sh puts in MODEL_DIR.
+        MMPROJ=""
+        MODEL_FILE="$(find_local_model)"
+        for dir in ${MODEL_FILE:+"$(dirname "${MODEL_FILE}")"} "${MODEL_DIR}"; do
+            for file in "${dir}/mmproj-${MODEL_NAME}-Q8_0.gguf" "${dir}/mmproj-${MODEL_NAME}-"*.gguf; do
+                if [[ -f "${file}" ]]; then MMPROJ="${file}"; break 2; fi
+            done
+        done
         if [[ -z "${MMPROJ}" ]]; then
-            echo "!! --vision needs mmproj-${MODEL_NAME}-Q8_0.gguf in ${MODEL_DIR}, run ./install.sh first" >&2
+            echo "!! vision needs mmproj-${MODEL_NAME}-Q8_0.gguf in ${MODEL_DIR}: run ./install.sh, or use --no-vision" >&2
             exit 1
         fi
         echo "==> mmproj: ${MMPROJ}"
         MMPROJ_ARGS=(--mmproj "${MMPROJ}" --image-min-tokens "$((IMAGE_MAX_TOKENS < 1024 ? IMAGE_MAX_TOKENS : 1024))" --image-max-tokens "${IMAGE_MAX_TOKENS}")
-        # Measured at 262k with a 200k-token prompt and an image: 22.8 GB peak, encoder ~0.3 s per image.
-        warn_free_vram 23300 "vision at full context needs ~22.8 GB"
+        # Measured at 262k with MTP and a 250k-token prompt with an image: 23.7 GB peak.
+        warn_free_vram 23700 "vision with MTP at full context peaks at ~23.7 GB"
     else
         ALIAS="${ALIAS:-qwen4-35b-a3b}"
-        echo "==> text-only mode, the '-vision' model in opencode needs ./serve.sh --vision"
+        echo "==> text-only mode, the '-vision' model in opencode needs ./serve.sh without --no-vision"
     fi
 fi
 
 SPEC_ARGS=()
 if [[ "${SPEC_TYPE}" != "none" ]]; then
     SPEC_ARGS=(--spec-type "${SPEC_TYPE}" --spec-draft-n-max "${N_MAX}" -ctkd q4_0 -ctvd q4_0)
+    [[ "${SPEC_UBATCH}" -eq 0 ]] || SPEC_ARGS+=(--spec-draft-n-ubatch "${SPEC_UBATCH}")
+    [[ -z "${KV_STAGES}" ]] || SPEC_ARGS+=(--spec-suspend-last-stage)
 fi
 
 if [[ -n "${KV_STAGES}" ]]; then
@@ -157,7 +175,7 @@ fi
 
 # A model downloaded by hand anywhere under MODEL_DIR is used as it is, otherwise -hf fetches it.
 MODEL_ARGS=(-hf "${HF_REPO}:${QUANT}")
-LOCAL_MODEL="$(find "${MODEL_DIR}" \( -name "${MODEL_NAME}-${QUANT}.gguf" -o -name "${MODEL_NAME}-${QUANT}-00001-of-*.gguf" \) 2>/dev/null | head -1)"
+LOCAL_MODEL="$(find_local_model)"
 if [[ -n "${LOCAL_MODEL}" ]]; then
     MODEL_ARGS=(-m "${LOCAL_MODEL}")
     echo "==> model file: ${LOCAL_MODEL}"

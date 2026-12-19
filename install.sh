@@ -172,7 +172,7 @@ echo
 if [[ "${VARIANT}" == "1bit" ]]; then
     echo "Done. Start the server with ./serve.sh (opencode model: ${PROVIDER}/qwen3.8-27b-1bit)"
 else
-    echo "Done. Start the server with ./serve.sh, or ./serve.sh --vision for images"
+    echo "Done. Start the server with ./serve.sh (./serve.sh --no-vision for text only)"
     echo "opencode models: ${PROVIDER}/qwen4-35b-a3b, ${PROVIDER}/qwen4-35b-a3b-vision"
 fi
 

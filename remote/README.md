@@ -14,7 +14,7 @@ environment to skip the question:
 | Variable | Default | |
 |----------|---------|---|
 | `RUN_USER` | `qwen` | service user, created if missing and hidden from the login screen |
-| `SERVE_ARGS` | `--vision` (`--1bit` after a 1-bit install) | arguments for `serve.sh` |
+| `SERVE_ARGS` | empty (`--1bit` after a 1-bit install) | arguments for `serve.sh` |
 | `OPENCODE_BIN` | the invoking user's opencode | copied to the service user |
 | `OPENCODE_PORT` | `4096` | headless opencode server |
 | `DOORBELL_PORT` | `45678` | UDP port that starts the stack |
