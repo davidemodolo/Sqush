@@ -1,5 +1,10 @@
 # Sqush
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
+  <img alt="Sqush: Qwen4-35B-A3B at 262k context, 178 tok/s, 23.2 GB peak VRAM, image input" src="docs/img/hero-light.svg">
+</picture>
+
 Runs Qwen4-35B-A3B (MoE, UD-IQ4_XS GGUF) with llama.cpp on a single 24 GB GPU (RTX 3090) at the
 full 262k context, with image input and MTP speculative decoding, exposed as an OpenAI-compatible
 API for opencode. It uses a patched llama.cpp with **dynamic KV cache quantization**. GPUs with ~8 GB get Qwen3.8-27B in
@@ -62,7 +67,7 @@ Do not set up remote access (remote/) unless I ask, and do not change the files 
 ## Run
 
 ```bash
-./serve.sh            # Qwen4-35B-A3B with image input and MTP (~23.7 GB VRAM peak; close other GPU apps)
+./serve.sh            # Qwen4-35B-A3B with image input and MTP (~23.2 GB VRAM peak; close other GPU apps)
 ./serve.sh --no-vision  # text only (~0.7 GB less VRAM)
 ./serve.sh --1bit     # Qwen3.8-27B 1-bit, laptop mode (the default after VARIANT=1bit ./install.sh)
 ./serve.sh --kv-static  # plain q4_0 KV cache instead of dynamic quantization (no MTP)
@@ -101,13 +106,23 @@ converted to a smaller type when it runs out of room:
 downloaded by hand anywhere under `models/`, it uses them as they are. The engram table
 (`per_layer_token_embd`, ~11.5 GB) stays off the GPU and is read lazily
 (`--lazy-mode on -ot per_layer_token_embd=CPU`), so the model fits in 24 GB at the full 262k
-context with the dynamic KV quantization, vision and MTP. Peak VRAM is ~23.7 GB.
+context with the dynamic KV quantization, vision and MTP. Peak VRAM is ~23.2 GB.
 
 MTP (the model's multi-token prediction head, `SPEC_TYPE=draft-mtp`) drafts 2 tokens per step. It
 runs in the f16 and q8_0 stages, up to ~135k tokens at 262k context. When the cache converts to
 q4_0, the server frees the draft compute buffers and suspends MTP, so the q4_0 compute buffers fit;
 MTP comes back when the cache returns to f16 (new session). The draft runs with a 32-token ubatch
 (`SPEC_UBATCH`) to save ~370 MB, at the cost of ~15% prompt speed while MTP is on.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/decode-dark.svg">
+  <img alt="Generation speed: 178 vs 120 tok/s at 2k, 119 vs 68 at 100k, 47 vs 47 at 187k" src="docs/img/decode-light.svg">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/vram-dark.svg">
+  <img alt="VRAM at the peak: weights 18.8 GB, KV cache 2.0 GB, compute 1.0 GB, vision 0.7 GB, CUDA runtime 0.7 GB, free 0.8 GB" src="docs/img/vram-light.svg">
+</picture>
 
 Measured on an RTX 3090, default server (vision + MTP), 600-token code answer:
 
@@ -172,3 +187,4 @@ Run against a live server; the port comes from `config.env` (`BENCH_HOST` overri
 | `bench/vision_needle.py` | recall of an image at the start of a long prompt (needs vision, Pillow) |
 | `bench/subagent_test.py` | main agent → subagent → main agent: f16 restore + RAM prompt cache |
 | `bench/kv_quality.py` | how far the predictions drift from an f16 KV cache (KL divergence), per server configuration |
+| `bench/plots.py` | renders the README images in `docs/img/` from the numbers in the script (needs matplotlib) |
