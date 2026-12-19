@@ -148,8 +148,8 @@ else
         fi
         echo "==> mmproj: ${MMPROJ}"
         MMPROJ_ARGS=(--mmproj "${MMPROJ}" --image-min-tokens "$((IMAGE_MAX_TOKENS < 1024 ? IMAGE_MAX_TOKENS : 1024))" --image-max-tokens "${IMAGE_MAX_TOKENS}")
-        # Measured at 262k with MTP and a 250k-token prompt with an image: 23.7 GB peak.
-        warn_free_vram 23700 "vision with MTP at full context peaks at ~23.7 GB"
+        # Measured at 262k with MTP and a 250k-token prompt with an image: 23.7k MiB (23.2 GB) peak.
+        warn_free_vram 23700 "vision with MTP at full context peaks at ~23.2 GB"
     else
         ALIAS="${ALIAS:-qwen4-35b-a3b}"
         echo "==> text-only mode, the '-vision' model in opencode needs ./serve.sh without --no-vision"
