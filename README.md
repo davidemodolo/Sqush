@@ -204,6 +204,11 @@ tests/gpu_smoke.sh --1bit        # same for the ~8 GB pipeline (also --no-vision
 LONG=1 tests/gpu_smoke.sh        # plus a ~200k-token prompt: KV stages, MTP suspension, recall
 ```
 
+## Website
+
+[davidemodolo.github.io/Sqush](https://davidemodolo.github.io/Sqush/) is the content of `site/`: plain
+HTML, CSS and JavaScript, no build step. Open `site/index.html` to work on it; pushes to `main` publish it.
+
 ## Benchmarks
 
 Run against a live server; the port comes from `config.env` (`BENCH_HOST` overrides the URL):
