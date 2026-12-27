@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sqush: the best model on your 3090</title>
+  <meta name="description" content="Sqush is an open source inference engine that runs Qwen4-35B-A3B with its full 262k context on a single RTX 3090.">
+  <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preload" href="fonts/rubik.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <!-- Without JavaScript nothing is faded out, see .js in style.css -->
+  <script>document.documentElement.className = 'js'</script>
+  <script src="jelly.js" defer></script>
+  <script src="main.js" defer></script>
+</head>
+<body id="top">
+
+<header class="nav">
+  <a class="logo" href="#top">Sqush</a>
+  <a class="docs-link" href="#docs">Docs</a>
+  <a class="star" href="https://github.com/davidemodolo/Sqush">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 1.6l3.2 6.6 7.2 1-5.2 5.1 1.2 7.2L12 18.1l-6.4 3.4 1.2-7.2L1.6 9.2l7.2-1z"/></svg>
+    Give us a star on GitHub
+  </a>
+</header>
+
+<main>
+  <div class="steps">
+    <div class="thread" aria-hidden="true"><i></i></div>
+
+    <section class="step first reached current">
+      <h1>The best model that runs on a 3090.</h1>
+      <p>Sqush is an open source inference engine. It squeezes <b>Qwen4-35B-A3B</b> into one 24 GB card, with the full 262k context and image input.</p>
+      <div class="command">
+        <code>git clone https://github.com/davidemodolo/Sqush.git &amp;&amp; cd Sqush &amp;&amp; ./install.sh</code>
+        <button class="copy" type="button">Copy</button>
+      </div>
+    </section>
+
+    <section class="step" id="model">
+      <h2>32 GB of model, on a 24 GB card.</h2>
+      <p>Qwen4-35B-A3B is a mixture of experts with 35 billion parameters. A third of the file is a lookup table that the GPU does not need close by, so Sqush leaves it in system RAM and reads it on demand.</p>
+      <div class="split">
+        <div><i></i><b>about 20 GB</b>on the graphics card</div>
+        <div><i></i><b>11.5 GB</b>stays in RAM</div>
+      </div>
+      <p>With images and the full context switched on, memory peaks at <b>23.2 GB</b>.</p>
+    </section>
+
+    <section class="step" id="context">
+      <h2>The longer the chat, the harder it gets pressed.</h2>
+      <p>Every token you send stays in the card's memory. When it runs out of room, Sqush presses what is there to half the bits and carries on. Drag the chat longer and watch CONTEXT.</p>
+      <div class="context-demo">
+        <div class="readout"><span id="context-tokens">30k tokens</span><span id="context-bits">16 bit</span></div>
+        <input id="context-length" type="range" min="2" max="262" value="30" aria-label="Chat length in thousands of tokens">
+        <div class="stages">
+          <div class="active"><b>16 bit</b>to 74k</div>
+          <div><b>8 bit</b>to 139k</div>
+          <div><b>4 bit</b>to 262k</div>
+        </div>
+      </div>
+      <p>Each press pauses the answer once, for about a second. A new chat starts again at 16 bit.</p>
+    </section>
+
+    <section class="step" id="images">
+      <h2>Show it a screenshot. Ask about it much later.</h2>
+      <p>Image input is on by default and takes about 0.3 seconds per picture. In our test the picture goes in first, then 250k tokens of text, then a question about the picture.</p>
+      <div class="recall">
+        <span class="picture" role="img" aria-label="A picture"></span>
+        <span class="tokens"><span>250k tokens later</span></span>
+        <span class="answer">recalled</span>
+      </div>
+      <p>The test is in the repository: <code>bench/vision_needle.py</code></p>
+    </section>
+
+    <section class="step" id="speed">
+      <h2>It guesses ahead, so it writes faster.</h2>
+      <p>The model drafts two tokens at every step and keeps the ones that are right. Pick a prompt length to see the real speed.</p>
+      <div class="speeds" id="speeds">
+        <button type="button" data-rate="178" aria-pressed="true"><span>2k tokens</span><span><u style="--rate:178">178 tok/s</u><u style="--rate:120">120 without</u></span></button>
+        <button type="button" data-rate="119" aria-pressed="false"><span>100k tokens</span><span><u style="--rate:119">119 tok/s</u><u style="--rate:68">68 without</u></span></button>
+        <button type="button" data-rate="47" aria-pressed="false"><span>187k tokens</span><span><u style="--rate:47">47 tok/s</u><u style="--rate:47">47 without</u></span></button>
+      </div>
+      <pre class="terminal" id="terminal" aria-hidden="true"></pre>
+      <p>Tokens per second on an RTX 3090, with drafting (green) and without. Drafting pauses once the cache is at 4 bit.</p>
+    </section>
+
+    <section class="step" id="agents">
+      <h2>Plugs into the tools you already use.</h2>
+      <p>Sqush answers like the OpenAI API, on your machine. The installer adds it to opencode for you, and anything else that takes a base URL works too.</p>
+      <div data-tabs>
+        <div class="tabs">
+          <button type="button" aria-pressed="false">opencode</button>
+          <button type="button" aria-pressed="true">Python</button>
+          <button type="button" aria-pressed="false">curl</button>
+        </div>
+        <div class="code" hidden><pre>{
+  "model": "sqush/qwen4-35b-a3b"
+}</pre><button class="copy" type="button">Copy</button></div>
+        <div class="code"><pre>from openai import OpenAI
+
+sqush = OpenAI(base_url="http://127.0.0.1:8080/v1",
+               api_key="none")
+sqush.chat.completions.create(
+    model="qwen4-35b-a3b",
+    messages=[{"role": "user", "content": "Hi"}])</pre><button class="copy" type="button">Copy</button></div>
+        <div class="code" hidden><pre>curl http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "qwen4-35b-a3b",
+       "messages": [{"role": "user", "content": "Hi"}]}'</pre><button class="copy" type="button">Copy</button></div>
+      </div>
+      <p>When an agent calls a subagent, the first chat waits in RAM and comes back <b>in about a second</b> instead of being read again.</p>
+    </section>
+
+    <section class="step" id="install">
+      <h2>One command, then it is yours.</h2>
+      <p>The installer looks at your machine, suggests every setting, downloads the model and builds the engine for your card.</p>
+      <div class="command">
+        <code>git clone https://github.com/davidemodolo/Sqush.git &amp;&amp; cd Sqush &amp;&amp; ./install.sh</code>
+        <button class="copy" type="button">Copy</button>
+      </div>
+      <ul class="needs">
+        <li>Graphics card <b>NVIDIA, 24 GB</b></li>
+        <li>System RAM <b>32 GB</b></li>
+        <li>Disk <b>35 GB</b></li>
+        <li>System <b>Linux x86_64, CUDA toolkit</b></li>
+      </ul>
+    </section>
+  </div>
+
+  <div class="stage" id="stage" aria-hidden="true"><div id="shadow"></div><canvas id="words"></canvas></div>
+</main>
+
+<section class="docs" id="docs">
+  <div class="docs-inner">
+    <h2>Documentation</h2>
+    <div class="docs-grid" data-tabs>
+      <nav class="docs-nav" aria-label="Documentation">
+        <button type="button" aria-pressed="true">Install</button>
+        <button type="button" aria-pressed="false">Run</button>
+        <button type="button" aria-pressed="false">Dynamic KV cache</button>
+        <button type="button" aria-pressed="false">Patches</button>
+        <a href="https://github.com/davidemodolo/Sqush#readme">Full README</a>
+      </nav>
+
+      <article>
+        <h3>Install</h3>
+        <p>Linux x86_64, an NVIDIA GPU with 24 GB of VRAM, 32 GB of RAM, the CUDA toolkit and about 35 GB of disk.</p>
+        <div class="code"><pre>git clone https://github.com/davidemodolo/Sqush.git &amp;&amp; cd Sqush
+./install.sh</pre><button class="copy" type="button">Copy</button></div>
+        <p>The installer suggests each setting from your machine, downloads the model, builds llama-server for your GPU and registers the model in opencode. Run it again whenever you want to update.</p>
+      </article>
+
+      <article hidden>
+        <h3>Run</h3>
+        <div class="code"><pre>./serve.sh               # Qwen4-35B-A3B, images and MTP
+./serve.sh --no-vision   # text only, ~0.7 GB less VRAM
+./serve.sh --kv-static   # plain q4_0 cache, no MTP</pre><button class="copy" type="button">Copy</button></div>
+        <p>The OpenAI-compatible API answers at <code>http://127.0.0.1:8080/v1</code>. In opencode the model is <code>sqush/qwen4-35b-a3b</code>.</p>
+      </article>
+
+      <article hidden>
+        <h3>Dynamic KV cache quantization</h3>
+        <p>The cache starts at full precision and is converted to a smaller type when it runs out of room. Each conversion pauses generation once, for about a second.</p>
+        <table>
+          <tr><th>Stage</th><th>Holds up to</th><th>MTP</th></tr>
+          <tr><td>f16</td><td>~74k tokens</td><td>on</td></tr>
+          <tr><td>q8_0</td><td>~139k tokens</td><td>on</td></tr>
+          <tr><td>q4_0</td><td>262k tokens</td><td>suspended</td></tr>
+        </table>
+        <p>A new session goes back to f16. Idle sessions wait in a 16 GB RAM prompt cache and come back in a second.</p>
+      </article>
+
+      <article hidden>
+        <h3>Patches</h3>
+        <p>Sqush pins a llama.cpp commit and applies two patches before building.</p>
+        <table>
+          <tr><th>Patch</th><th>Change</th></tr>
+          <tr><td><code>dynamic-kv-quant</code></td><td>Cache stages, MTP suspension, strict model ids</td></tr>
+          <tr><td><code>grammar-repetition-limit</code></td><td>Raises the limit from 2000 to 8192</td></tr>
+        </table>
+        <div class="code"><pre>./build.sh</pre><button class="copy" type="button">Copy</button></div>
+      </article>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
